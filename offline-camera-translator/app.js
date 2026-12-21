@@ -4,12 +4,15 @@ import { BatchTranslator, TranslatorBacking } from './vendor/bergamot/translator
 const $ = (id) => document.getElementById(id);
 const els = {
   directionButton: $('directionButton'), sourceLabel: $('sourceLabel'), targetLabel: $('targetLabel'),
-  video: $('cameraVideo'), preview: $('previewImage'), placeholder: $('cameraPlaceholder'),
-  cameraButton: $('cameraButton'), captureButton: $('captureButton'), photoInput: $('photoInput'), cameraInput: $('cameraInput'),
-  textInput: $('textInput'), textTranslateButton: $('textTranslateButton'), prepareButton: $('prepareButton'),
+  frame: $('cameraFrame'), video: $('cameraVideo'), preview: $('previewImage'), placeholder: $('cameraPlaceholder'),
+  overlayLayer: $('overlayLayer'), liveStatus: $('liveStatus'),
+  cameraButton: $('cameraButton'), placeholderCameraButton: $('placeholderCameraButton'),
+  captureButton: $('captureButton'), textButton: $('textButton'), photoInput: $('photoInput'), cameraInput: $('cameraInput'),
+  toolsButton: $('toolsButton'), toolsCard: $('toolsCard'), textInput: $('textInput'),
+  textTranslateButton: $('textTranslateButton'), prepareButton: $('prepareButton'),
   progressText: $('progressText'), progressBar: $('progressBar'), resultCard: $('resultCard'),
-  fullResult: $('fullResult'), pairsResult: $('pairsResult'), originalResult: $('originalResult'),
-  originalEditor: $('originalEditor'), engineLabel: $('engineLabel'), historyCard: $('historyCard'), historyList: $('historyList')
+  pairsResult: $('pairsResult'), originalEditor: $('originalEditor'), engineLabel: $('engineLabel'),
+  historyCard: $('historyCard'), historyList: $('historyList')
 };
 
 let direction = localStorage.getItem('direction') || 'en-ko';
@@ -19,6 +22,15 @@ let currentTranslation = '';
 let currentPairs = [];
 let currentImageBlob = null;
 let currentEngine = '';
+let liveItems = [];
+let selectedIndex = -1;
+let liveBusy = false;
+let liveTimer = null;
+let previewMode = false;
+let ocrQuiet = false;
+let lastLiveSignature = '';
+let scanGeneration = 0;
+const translationCache = new Map();
 const ocrWorkers = new Map();
 let bergamotTranslator = null;
 let bergamotProgress = null;
@@ -49,7 +61,9 @@ function langs() { return direction === 'en-ko' ? { from:'en', to:'ko', ocr:'eng
 function setProgress(text, ratio = null) {
   els.progressText.textContent = text;
   els.progressBar.style.width = ratio == null ? '0%' : `${Math.max(0, Math.min(100, ratio * 100))}%`;
+  if (text) els.liveStatus.textContent = text;
 }
+function setLiveStatus(text) { els.liveStatus.textContent = text; }
 function updateDirection() {
   const enKo = direction === 'en-ko';
   els.sourceLabel.textContent = enKo ? '영어' : '한국어';
@@ -59,18 +73,18 @@ function updateDirection() {
 els.directionButton.addEventListener('click', () => {
   direction = direction === 'en-ko' ? 'ko-en' : 'en-ko';
   updateDirection();
+  translationCache.clear();
+  lastLiveSignature = '';
+  scanGeneration++;
+  clearOverlay();
   setProgress(`${els.sourceLabel.textContent} → ${els.targetLabel.textContent} 방향으로 바꿨어요.`);
+  scheduleLiveScan(100);
 });
 updateDirection();
 
 async function startCamera() {
   if (stream) {
-    stream.getTracks().forEach((track) => track.stop());
-    stream = null;
-    els.video.srcObject = null;
-    els.captureButton.disabled = true;
-    els.cameraButton.textContent = '카메라 켜기';
-    els.placeholder.hidden = false;
+    stopCamera();
     return;
   }
   try {
@@ -81,33 +95,49 @@ async function startCamera() {
     });
     els.video.srcObject = stream;
     await els.video.play();
+    previewMode = false;
     els.preview.hidden = true;
     els.video.hidden = false;
     els.placeholder.hidden = true;
     els.captureButton.disabled = false;
     els.cameraButton.textContent = '카메라 끄기';
-    setProgress('글자가 가이드 안에 들어오게 맞추고 촬영하세요.', 1);
+    setLiveStatus('글자를 비추면 자동으로 번역돼요');
+    scheduleLiveScan(150);
   } catch (error) {
+    els.placeholder.hidden = false;
     setProgress('카메라를 열 수 없어요. 사진 선택이나 기본 카메라 앱으로 찍기를 사용하세요.');
   }
 }
+function stopCamera() {
+  scanGeneration++;
+  clearTimeout(liveTimer);
+  stream?.getTracks().forEach((track) => track.stop());
+  stream = null;
+  els.video.srcObject = null;
+  els.captureButton.disabled = true;
+  els.cameraButton.textContent = '카메라 켜기';
+  els.placeholder.hidden = false;
+  clearOverlay();
+  setLiveStatus('카메라가 꺼져 있어요');
+}
 els.cameraButton.addEventListener('click', startCamera);
+els.placeholderCameraButton.addEventListener('click', startCamera);
 
 function canvasToBlob(canvas, type = 'image/jpeg', quality = .92) {
   return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
 }
 
-async function imageBlobToOcrBlob(blob) {
+async function imageToCanvas(blob, maxSide = 1800, preprocess = true) {
   const bitmap = await createImageBitmap(blob);
-  const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   const ctx = canvas.getContext('2d');
-  ctx.filter = 'grayscale(1) contrast(1.12)';
+  if (preprocess) ctx.filter = 'grayscale(1) contrast(1.12)';
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close?.();
-  return canvasToBlob(canvas, 'image/png');
+  return canvas;
 }
 
 async function getOcrWorker(lang) {
@@ -119,6 +149,7 @@ async function getOcrWorker(lang) {
     langPath: 'https://cdn.jsdelivr.net/gh/naptha/tessdata@gh-pages/4.0.0_best_int',
     workerBlobURL: false,
     logger: (message) => {
+      if (ocrQuiet) return;
       if (message.status === 'recognizing text') setProgress(`글자를 읽는 중… ${Math.round(message.progress * 100)}%`, .15 + message.progress * .45);
       else if (message.progress != null) setProgress(`OCR 준비 중… ${Math.round(message.progress * 100)}%`, message.progress * .15);
     }
@@ -127,18 +158,47 @@ async function getOcrWorker(lang) {
   try { return await promise; } catch (error) { ocrWorkers.delete(lang); throw error; }
 }
 
-async function runOcr(blob) {
-  const { ocr } = langs();
-  setProgress('OCR 모델을 준비하는 중…', .05);
-  const worker = await getOcrWorker(ocr);
-  const ocrBlob = await imageBlobToOcrBlob(blob);
-  const { data } = await worker.recognize(ocrBlob);
-  const text = (data.text || '').replace(/\n{3,}/g, '\n\n').trim();
-  if (!text) throw new Error('글자를 찾지 못했어요. 더 가까이, 밝게, 정면으로 다시 찍어보세요.');
-  return text;
+function normalizeOcrLines(data, width, height) {
+  const blockLines = (data.blocks || []).flatMap((block) =>
+    (block.paragraphs || []).flatMap((paragraph) => paragraph.lines || []));
+  const rawLines = blockLines.length
+    ? blockLines
+    : (data.text || '').split(/\n+/).map((text) => ({ text, confidence: 100, bbox: null }));
+  return rawLines
+    .map((line) => ({
+      source: (line.text || '').replace(/\s+/g, ' ').trim(),
+      confidence: Number(line.confidence ?? 100),
+      bbox: line.bbox ? {
+        x0: line.bbox.x0 / width, y0: line.bbox.y0 / height,
+        x1: line.bbox.x1 / width, y1: line.bbox.y1 / height
+      } : null
+    }))
+    .filter((line) => line.source.length >= 2 && line.confidence >= 32)
+    .slice(0, 40);
 }
 
-async function chromeTranslate(text, from, to, onChunk) {
+async function runOcrDetailed(input, { quiet = false } = {}) {
+  const { ocr } = langs();
+  if (!quiet) setProgress('OCR 모델을 준비하는 중…', .05);
+  const worker = await getOcrWorker(ocr);
+  const canvas = input instanceof HTMLCanvasElement ? input : await imageToCanvas(input);
+  ocrQuiet = quiet;
+  try {
+    const { data } = await worker.recognize(canvas, {}, { blocks: true });
+    const lines = normalizeOcrLines(data, canvas.width, canvas.height);
+    return { text: lines.map((line) => line.source).join('\n'), lines, width: canvas.width, height: canvas.height };
+  } finally {
+    ocrQuiet = false;
+  }
+}
+
+async function runOcr(blob) {
+  const result = await runOcrDetailed(blob);
+  if (!result.text) throw new Error('글자를 찾지 못했어요. 더 가까이, 밝게, 정면으로 다시 찍어보세요.');
+  return result.text;
+}
+
+async function chromeTranslate(text, from, to, onChunk, quiet = false) {
   if (!('Translator' in window)) throw new Error('Chrome Translator unavailable');
   const availability = await Translator.availability({ sourceLanguage: from, targetLanguage: to });
   if (availability === 'unavailable') throw new Error('Chrome Translator unavailable');
@@ -147,7 +207,7 @@ async function chromeTranslate(text, from, to, onChunk) {
     targetLanguage: to,
     monitor(monitor) {
       monitor.addEventListener('downloadprogress', (event) => {
-        setProgress(`Chrome 번역 모델 다운로드 중… ${Math.round(event.loaded * 100)}%`, .6 + event.loaded * .25);
+        if (!quiet) setProgress(`Chrome 번역 모델 다운로드 중… ${Math.round(event.loaded * 100)}%`, .6 + event.loaded * .25);
       });
     }
   });
@@ -212,8 +272,8 @@ function getBergamot() {
   return bergamotTranslator;
 }
 
-async function bergamotTranslate(text, from, to, onChunk) {
-  bergamotProgress = (ratio) => setProgress(`번역 모델 준비 중… ${Math.round(ratio * 100)}%`, .55 + ratio * .3);
+async function bergamotTranslate(text, from, to, onChunk, quiet = false) {
+  bergamotProgress = quiet ? null : (ratio) => setProgress(`번역 모델 준비 중… ${Math.round(ratio * 100)}%`, .55 + ratio * .3);
   const translator = getBergamot();
   const chunks = splitChunks(text, 900);
   const output = [];
@@ -246,89 +306,288 @@ function splitChunks(text, maxLength = 1400) {
   return chunks;
 }
 
-async function translateText(text) {
+async function translateText(text, { quiet = false, onPartial = null } = {}) {
   const { from, to } = langs();
-  setProgress('번역하는 중…', .62);
+  if (!quiet) setProgress('번역하는 중…', .62);
   const onChunk = (partial, ratio) => {
-    currentTranslation = partial;
-    renderResult();
-    setProgress(`번역하는 중… ${Math.round(ratio * 100)}%`, .62 + ratio * .35);
+    onPartial?.(partial, ratio);
+    if (!quiet) setProgress(`번역하는 중… ${Math.round(ratio * 100)}%`, .62 + ratio * .35);
   };
   try {
-    const translated = await chromeTranslate(text, from, to, onChunk);
+    const translated = await chromeTranslate(text, from, to, onChunk, quiet);
     currentEngine = 'Chrome 온디바이스 번역';
     return translated;
   } catch (chromeError) {
-    setProgress('Bergamot 오프라인 번역 모델로 전환하는 중…', .58);
-    const translated = await bergamotTranslate(text, from, to, onChunk);
+    if (!quiet) setProgress('Bergamot 오프라인 번역 모델로 전환하는 중…', .58);
+    const translated = await bergamotTranslate(text, from, to, onChunk, quiet);
     currentEngine = 'Bergamot 오프라인 번역';
     return translated;
   }
 }
 
+async function translateLines(lines, { quiet = false } = {}) {
+  const unique = [...new Set(lines.map((line) => line.trim()).filter(Boolean))];
+  const missing = unique.filter((line) => !translationCache.has(`${direction}:${line}`));
+  if (missing.length) {
+    const joined = missing.join('\n');
+    const translated = await translateText(joined, { quiet });
+    const parts = translated.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+    if (parts.length === missing.length) {
+      missing.forEach((line, index) => translationCache.set(`${direction}:${line}`, parts[index]));
+    } else {
+      for (const line of missing) {
+        const one = await translateText(line, { quiet });
+        translationCache.set(`${direction}:${line}`, one.trim());
+      }
+    }
+  }
+  return lines.map((line) => translationCache.get(`${direction}:${line.trim()}`) || line);
+}
+
 function makePairs(original, translated) {
   const sourceLines = original.split(/\n+/).map((line) => line.trim()).filter(Boolean);
   const targetLines = translated.split(/\n+/).map((line) => line.trim()).filter(Boolean);
-  if (sourceLines.length === targetLines.length) return sourceLines.map((source, i) => ({ source, target: targetLines[i] }));
-  return [{ source: original, target: translated }];
+  if (sourceLines.length === targetLines.length) return sourceLines.map((source, i) => ({ source, target: targetLines[i], bbox: null }));
+  return [{ source: original, target: translated, bbox: null }];
+}
+
+function clearOverlay() {
+  liveItems = [];
+  selectedIndex = -1;
+  els.overlayLayer.replaceChildren();
+}
+
+function fitPoint(x, y, sourceWidth, sourceHeight, fit = 'cover') {
+  const frameWidth = els.frame.clientWidth;
+  const frameHeight = els.frame.clientHeight;
+  const scale = fit === 'contain' ? Math.min(frameWidth / sourceWidth, frameHeight / sourceHeight) : Math.max(frameWidth / sourceWidth, frameHeight / sourceHeight);
+  const offsetX = (frameWidth - sourceWidth * scale) / 2;
+  const offsetY = (frameHeight - sourceHeight * scale) / 2;
+  return {
+    left: ((offsetX + x * sourceWidth * scale) / frameWidth) * 100,
+    top: ((offsetY + y * sourceHeight * scale) / frameHeight) * 100,
+    width: ((sourceWidth * scale) / frameWidth) * 100,
+    height: ((sourceHeight * scale) / frameHeight) * 100
+  };
+}
+
+function renderOverlay(items, sourceWidth, sourceHeight) {
+  liveItems = items;
+  els.overlayLayer.replaceChildren(...items.map((item, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `overlay-label${index === selectedIndex ? ' selected' : ''}`;
+    button.textContent = item.target;
+    button.setAttribute('aria-label', `${item.source} 번역: ${item.target}`);
+    if (item.bbox) {
+      const point = fitPoint(item.bbox.x0, item.bbox.y0, sourceWidth, sourceHeight, previewMode ? 'contain' : 'cover');
+      const boxWidth = Math.max(8, (item.bbox.x1 - item.bbox.x0) * point.width);
+      const boxHeight = Math.max(3, (item.bbox.y1 - item.bbox.y0) * point.height);
+      button.style.left = `${Math.max(1, Math.min(92, point.left))}%`;
+      button.style.top = `${Math.max(8, Math.min(88, point.top))}%`;
+      button.style.minWidth = `${Math.min(86, boxWidth)}%`;
+      button.style.fontSize = `${Math.max(13, Math.min(28, els.frame.clientHeight * boxHeight / 100 * .72))}px`;
+    } else {
+      button.style.left = '4%';
+      button.style.top = `${12 + index * 7}%`;
+    }
+    button.addEventListener('click', () => selectPair(index, true));
+    return button;
+  }));
+}
+
+function selectPair(index, openSheet = false) {
+  selectedIndex = index;
+  [...els.overlayLayer.children].forEach((label, i) => label.classList.toggle('selected', i === index));
+  [...els.pairsResult.children].forEach((pair, i) => pair.classList.toggle('selected', i === index));
+  if (openSheet) {
+    els.resultCard.hidden = false;
+    els.pairsResult.children[index]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
 }
 
 function renderResult() {
-  els.resultCard.hidden = false;
-  els.fullResult.textContent = currentTranslation;
   els.originalEditor.value = currentOriginal;
   els.engineLabel.textContent = currentEngine;
-  currentPairs = makePairs(currentOriginal, currentTranslation);
-  els.pairsResult.replaceChildren(...currentPairs.map((pair) => {
+  els.pairsResult.replaceChildren(...currentPairs.map((pair, index) => {
     const div = document.createElement('div');
-    div.className = 'pair';
-    const small = document.createElement('small');
-    small.textContent = pair.source;
-    const strong = document.createElement('strong');
-    strong.textContent = pair.target;
-    div.append(small, strong);
+    div.className = `pair${index === selectedIndex ? ' selected' : ''}`;
+    const source = document.createElement('button');
+    source.type = 'button';
+    source.className = 'pair-source';
+    source.textContent = pair.source;
+    const target = document.createElement('button');
+    target.type = 'button';
+    target.className = 'pair-target';
+    target.textContent = pair.target;
+    source.addEventListener('click', () => selectPair(index, true));
+    target.addEventListener('click', () => selectPair(index, true));
+    div.append(source, target);
     return div;
   }));
+}
+
+function setCurrentFromItems(items) {
+  currentPairs = items;
+  currentOriginal = items.map((item) => item.source).join('\n');
+  currentTranslation = items.map((item) => item.target).join('\n');
+  renderResult();
 }
 
 async function completeTranslation(original, imageBlob = undefined) {
   currentOriginal = original.trim();
   currentTranslation = '';
   if (imageBlob !== undefined) currentImageBlob = imageBlob;
-  renderResult();
-  const translated = await translateText(currentOriginal);
-  currentTranslation = translated.trim();
-  renderResult();
+  clearOverlay();
+  const sourceLines = currentOriginal.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const targets = await translateLines(sourceLines.length ? sourceLines : [currentOriginal]);
+  setCurrentFromItems((sourceLines.length ? sourceLines : [currentOriginal]).map((source, i) => ({ source, target: targets[i], bbox: null })));
   await saveHistory();
-  setProgress('번역 완료. 전체 번역문을 복사하거나 파일로 저장할 수 있어요.', 1);
-  els.resultCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  els.resultCard.hidden = false;
+  setProgress('번역 완료. 문장을 누르면 원문과 번역문이 함께 표시돼요.', 1);
 }
 
 async function processImage(blob) {
   if (!blob) return;
+  scanGeneration++;
+  clearTimeout(liveTimer);
+  previewMode = true;
   currentImageBlob = blob;
   els.preview.src = URL.createObjectURL(blob);
   els.preview.hidden = false;
   els.video.hidden = true;
   els.placeholder.hidden = true;
+  els.captureButton.disabled = false;
   try {
-    const original = await runOcr(blob);
-    await completeTranslation(original, blob);
+    setProgress('사진 속 글자를 읽는 중…', .15);
+    const result = await runOcrDetailed(blob);
+    if (!result.lines.length) throw new Error('글자를 찾지 못했어요. 더 가까이, 밝게, 정면으로 다시 찍어보세요.');
+    const targets = await translateLines(result.lines.map((line) => line.source));
+    const items = result.lines.map((line, i) => ({ ...line, target: targets[i] }));
+    selectedIndex = -1;
+    setCurrentFromItems(items);
+    renderOverlay(items, result.width, result.height);
+    await saveHistory();
+    setProgress('번역 완료. 화면 위 번역이나 텍스트 버튼을 눌러보세요.', 1);
   } catch (error) {
     console.error(error);
     setProgress(error.message || '처리 중 문제가 생겼어요. 다시 시도해주세요.');
   }
 }
 
-els.captureButton.addEventListener('click', async () => {
-  if (!stream || !els.video.videoWidth) return;
+function visibleVideoCanvas(maxWidth = 1280, preprocess = true) {
+  const videoWidth = els.video.videoWidth;
+  const videoHeight = els.video.videoHeight;
+  const frameAspect = els.frame.clientWidth / els.frame.clientHeight;
+  const videoAspect = videoWidth / videoHeight;
+  let cropWidth = videoWidth;
+  let cropHeight = videoHeight;
+  if (videoAspect > frameAspect) cropWidth = videoHeight * frameAspect;
+  else cropHeight = videoWidth / frameAspect;
+  const cropX = (videoWidth - cropWidth) / 2;
+  const cropY = (videoHeight - cropHeight) / 2;
+  const scale = Math.min(1, maxWidth / cropWidth);
   const canvas = document.createElement('canvas');
-  canvas.width = els.video.videoWidth;
-  canvas.height = els.video.videoHeight;
-  canvas.getContext('2d').drawImage(els.video, 0, 0);
-  const blob = await canvasToBlob(canvas);
-  await processImage(blob);
+  canvas.width = Math.max(1, Math.round(cropWidth * scale));
+  canvas.height = Math.max(1, Math.round(cropHeight * scale));
+  const ctx = canvas.getContext('2d');
+  if (preprocess) ctx.filter = 'grayscale(1) contrast(1.12)';
+  ctx.drawImage(els.video, cropX, cropY, cropWidth, cropHeight, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function scheduleLiveScan(delay = 450) {
+  clearTimeout(liveTimer);
+  if (!stream || previewMode || document.hidden) return;
+  liveTimer = setTimeout(liveScan, delay);
+}
+
+async function liveScan() {
+  if (!stream || previewMode || liveBusy || document.hidden) return;
+  if (!els.video.videoWidth) { scheduleLiveScan(500); return; }
+  liveBusy = true;
+  const generation = scanGeneration;
+  try {
+    setLiveStatus('실시간으로 글자 읽는 중…');
+    const canvas = visibleVideoCanvas(1280, true);
+    const result = await runOcrDetailed(canvas, { quiet: true });
+    if (generation !== scanGeneration || previewMode || !stream) return;
+    const signature = result.lines.map((line) => line.source).join('|');
+    if (!result.lines.length) {
+      if (lastLiveSignature) clearOverlay();
+      lastLiveSignature = '';
+      setLiveStatus('글자를 비춰주세요');
+    } else if (signature !== lastLiveSignature) {
+      const targets = await translateLines(result.lines.map((line) => line.source), { quiet: true });
+      if (generation !== scanGeneration || previewMode || !stream) return;
+      const items = result.lines.map((line, i) => ({ ...line, target: targets[i] }));
+      selectedIndex = -1;
+      setCurrentFromItems(items);
+      renderOverlay(items, result.width, result.height);
+      lastLiveSignature = signature;
+      setLiveStatus(`실시간 번역 중 · ${items.length}줄`);
+    } else {
+      setLiveStatus(`실시간 번역 중 · ${result.lines.length}줄`);
+    }
+  } catch (error) {
+    console.warn('Live scan failed', error);
+    setLiveStatus('모델 준비 중이거나 글자를 읽기 어려워요');
+  } finally {
+    liveBusy = false;
+    scheduleLiveScan(650);
+  }
+}
+
+async function captureOverlayImage() {
+  let canvas;
+  if (previewMode && currentImageBlob) {
+    canvas = await imageToCanvas(currentImageBlob, 1920, false);
+  } else if (stream && els.video.videoWidth) {
+    canvas = visibleVideoCanvas(1920, false);
+  } else {
+    setProgress('먼저 카메라를 켜거나 사진을 선택해주세요.');
+    return;
+  }
+  const ctx = canvas.getContext('2d');
+  for (const item of liveItems) {
+    if (!item.bbox) continue;
+    const x = item.bbox.x0 * canvas.width;
+    const y = item.bbox.y0 * canvas.height;
+    const width = Math.max(120, (item.bbox.x1 - item.bbox.x0) * canvas.width);
+    const fontSize = Math.max(24, Math.min(54, (item.bbox.y1 - item.bbox.y0) * canvas.height * .72));
+    ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
+    const lines = wrapText(ctx, item.target, Math.min(canvas.width - x - 16, width * 1.35));
+    const boxWidth = Math.min(canvas.width - x - 8, Math.max(width, ...lines.map((line) => ctx.measureText(line).width + 24)));
+    const boxHeight = lines.length * fontSize * 1.3 + 16;
+    ctx.fillStyle = 'rgba(2,6,23,.82)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, boxWidth, boxHeight, 12);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    lines.forEach((line, i) => ctx.fillText(line, x + 12, y + 10 + fontSize * (i + .82)));
+  }
+  const blob = await canvasToBlob(canvas, 'image/png');
+  currentImageBlob = blob;
+  downloadBlob(blob, `camera-translation-${direction}-${fileStamp()}.png`);
+  if (currentOriginal && currentTranslation) await saveHistory().catch(() => {});
+  setProgress('번역 오버레이가 포함된 이미지를 다운로드했어요.', 1);
+}
+
+els.captureButton.addEventListener('click', captureOverlayImage);
+els.textButton.addEventListener('click', () => {
+  if (!currentPairs.length) {
+    setProgress('아직 읽은 글자가 없어요. 글자를 화면에 비춰주세요.');
+    return;
+  }
+  els.resultCard.hidden = false;
+  if (selectedIndex >= 0) selectPair(selectedIndex, true);
 });
+$('closeResultButton').addEventListener('click', () => { els.resultCard.hidden = true; });
+els.toolsButton.addEventListener('click', () => {
+  els.toolsCard.hidden = false;
+  els.toolsCard.scrollIntoView({ behavior: 'smooth' });
+});
+$('closeToolsButton').addEventListener('click', () => { els.toolsCard.hidden = true; });
 for (const input of [els.photoInput, els.cameraInput]) {
   input.addEventListener('change', () => processImage(input.files?.[0]));
 }
@@ -346,14 +605,15 @@ $('retranslateButton').addEventListener('click', async () => {
   try { await completeTranslation(els.originalEditor.value, currentImageBlob); }
   catch (error) { setProgress(error.message || '다시 번역하지 못했어요.'); }
 });
-
-document.querySelectorAll('.tab').forEach((tab) => {
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((item) => item.classList.toggle('active', item === tab));
-    els.fullResult.hidden = tab.dataset.tab !== 'full';
-    els.pairsResult.hidden = tab.dataset.tab !== 'pairs';
-    els.originalResult.hidden = tab.dataset.tab !== 'original';
-  });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearTimeout(liveTimer);
+  else scheduleLiveScan(200);
+});
+window.addEventListener('resize', () => {
+  if (liveItems.length && els.video.videoWidth && !previewMode) {
+    const canvas = visibleVideoCanvas(1280, false);
+    renderOverlay(liveItems, canvas.width, canvas.height);
+  }
 });
 
 async function copyText(text, label) {
@@ -499,7 +759,10 @@ async function renderHistory() {
       currentOriginal = item.original;
       currentTranslation = item.translation;
       currentEngine = item.engine || '';
+      currentPairs = makePairs(currentOriginal, currentTranslation);
+      clearOverlay();
       renderResult();
+      els.resultCard.hidden = false;
       els.historyCard.hidden = true;
     });
     return button;
@@ -547,3 +810,4 @@ window.addEventListener('paste', (event) => {
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('Service worker failed', error));
 }
+startCamera();

@@ -1,4 +1,4 @@
-const CACHE = 'offline-camera-translator-v1';
+const CACHE = 'offline-camera-translator-v2-live-overlay';
 const APP_SHELL = [
   './', './index.html', './styles.css', './app.js', './manifest.webmanifest',
   './icons/icon.svg',

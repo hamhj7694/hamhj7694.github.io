@@ -13,74 +13,79 @@
 </head>
 <body>
   <main class="app">
-    <header class="topbar">
-      <div>
-        <h1>오프라인 카메라 번역</h1>
-        <p id="offlineStatus" class="status-dot">기기 안에서 처리 · 첫 모델 준비 후 오프라인</p>
-      </div>
-      <button id="historyButton" class="icon-button" type="button" aria-label="기록 열기">기록</button>
-    </header>
-
-    <section class="direction-card" aria-label="번역 방향">
-      <button id="directionButton" class="direction-button" type="button">
-        <span id="sourceLabel">영어</span><span class="swap" aria-hidden="true">⇄</span><span id="targetLabel">한국어</span>
-      </button>
-      <p>사진을 찍기 전에 원문 언어를 맞춰주세요.</p>
-    </section>
-
-    <section class="camera-card">
-      <div class="camera-frame">
+    <section class="camera-stage" aria-label="실시간 카메라 번역">
+      <div id="cameraFrame" class="camera-frame">
         <video id="cameraVideo" playsinline muted></video>
         <img id="previewImage" alt="선택한 사진 미리보기" hidden>
+        <div id="overlayLayer" class="overlay-layer" aria-label="번역 오버레이"></div>
         <div id="cameraPlaceholder" class="camera-placeholder">
-          <strong>카메라로 비추거나 사진을 선택하세요</strong>
+          <strong>카메라를 켜면 비추는 글자가 바로 번역돼요</strong>
           <span>사진과 텍스트는 서버로 전송되지 않습니다.</span>
+          <button id="placeholderCameraButton" class="primary-button" type="button">카메라 켜기</button>
         </div>
-        <div class="guide" aria-hidden="true"></div>
+
+        <div class="stage-top">
+          <button id="directionButton" class="direction-button" type="button" aria-label="번역 방향 바꾸기">
+            <span id="sourceLabel">영어</span><span class="swap" aria-hidden="true">⇄</span><span id="targetLabel">한국어</span>
+          </button>
+          <div class="stage-top-actions">
+            <button id="prepareButton" class="chip-button" type="button">오프라인 준비</button>
+            <button id="historyButton" class="chip-button" type="button">기록</button>
+          </div>
+        </div>
+
+        <div id="liveStatus" class="live-status" role="status" aria-live="polite">카메라 준비 중…</div>
+
+        <div class="stage-bottom">
+          <label class="round-action" for="photoInput" aria-label="사진 선택">
+            <span aria-hidden="true">▧</span><small>사진</small>
+          </label>
+          <input id="photoInput" type="file" accept="image/*" hidden>
+          <button id="captureButton" class="capture-button" type="button" aria-label="촬영해서 이미지 다운로드" disabled>
+            <span></span>
+          </button>
+          <button id="textButton" class="round-action" type="button" aria-label="텍스트 보기">
+            <span aria-hidden="true">가A</span><small>텍스트</small>
+          </button>
+        </div>
+        <div class="stage-subactions">
+          <button id="cameraButton" type="button">카메라 켜기</button>
+          <label for="cameraInput">기본 카메라 앱으로 찍기</label>
+          <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+          <button id="toolsButton" type="button">텍스트 입력</button>
+        </div>
       </div>
-      <div class="camera-actions">
-        <label class="secondary-button" for="photoInput">사진 선택</label>
-        <input id="photoInput" type="file" accept="image/*" hidden>
-        <button id="cameraButton" class="secondary-button" type="button">카메라 켜기</button>
-        <button id="captureButton" class="primary-button" type="button" disabled>촬영해서 번역</button>
-      </div>
-      <label class="capture-link" for="cameraInput">기본 카메라 앱으로 찍기</label>
-      <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
     </section>
 
-    <section class="text-card">
-      <label for="textInput">텍스트 직접 입력</label>
+    <section id="toolsCard" class="panel" hidden>
+      <div class="result-head">
+        <h2>텍스트 직접 입력</h2>
+        <button id="closeToolsButton" class="icon-button" type="button">닫기</button>
+      </div>
       <textarea id="textInput" rows="4" placeholder="번역할 영어 또는 한국어 문장을 입력하세요"></textarea>
       <button id="textTranslateButton" class="primary-button wide" type="button">텍스트 번역</button>
-    </section>
-
-    <section class="prepare-card">
-      <div>
-        <strong>오프라인 준비</strong>
-        <p>현재 방향의 OCR·번역 모델을 미리 받아둡니다. 번역 모델은 방향당 약 52MB입니다.</p>
-      </div>
-      <button id="prepareButton" class="secondary-button" type="button">현재 방향 준비</button>
+      <p class="panel-note">현재 방향의 OCR·번역 모델을 미리 받아두면 오프라인으로 사용할 수 있어요. 번역 모델은 방향당 약 52MB입니다.</p>
     </section>
 
     <p id="progressText" class="progress" role="status" aria-live="polite"></p>
     <div class="progress-track" aria-hidden="true"><div id="progressBar"></div></div>
 
-    <section id="resultCard" class="result-card" hidden>
+    <section id="resultCard" class="result-sheet" hidden aria-label="원문과 번역문">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="result-head">
-        <h2>번역 결과</h2>
-        <span id="engineLabel"></span>
+        <div>
+          <h2>원문 ↔ 번역문</h2>
+          <p class="sheet-note">문장을 누르면 화면 위 번역 위치와 함께 표시돼요.</p>
+        </div>
+        <button id="closeResultButton" class="icon-button" type="button">닫기</button>
       </div>
-      <div class="tabs" role="tablist" aria-label="결과 보기">
-        <button class="tab active" data-tab="full" type="button">전체 번역</button>
-        <button class="tab" data-tab="pairs" type="button">줄별 대조</button>
-        <button class="tab" data-tab="original" type="button">원문</button>
-      </div>
-      <article id="fullResult" class="result-text"></article>
-      <div id="pairsResult" class="pairs" hidden></div>
-      <div id="originalResult" hidden>
-        <textarea id="originalEditor" rows="8" aria-label="OCR 원문 수정"></textarea>
+      <span id="engineLabel" class="engine-label"></span>
+      <div id="pairsResult" class="pairs"></div>
+      <details class="original-details">
+        <summary>원문 수정해서 다시 번역</summary>
+        <textarea id="originalEditor" rows="6" aria-label="OCR 원문 수정"></textarea>
         <button id="retranslateButton" class="secondary-button wide" type="button">수정한 원문 다시 번역</button>
-      </div>
+      </details>
       <div class="export-grid">
         <button id="copyTranslationButton" type="button">번역 전체 복사</button>
         <button id="copyOriginalButton" type="button">원문 전체 복사</button>
@@ -91,7 +96,7 @@
       </div>
     </section>
 
-    <section id="historyCard" class="history-card" hidden>
+    <section id="historyCard" class="panel" hidden>
       <div class="result-head">
         <h2>로컬 기록</h2>
         <button id="closeHistoryButton" class="icon-button" type="button">닫기</button>
