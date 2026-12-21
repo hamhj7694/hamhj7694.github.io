@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="description" content="영어와 한국어를 기기 안에서 OCR하고 번역하는 오프라인 카메라 번역 웹앱">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://unpkg.com https://cdn.jsdelivr.net; img-src 'self' blob: data:; style-src 'self'; manifest-src 'self'">
+  <title>오프라인 카메라 번역</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div>
+        <h1>오프라인 카메라 번역</h1>
+        <p id="offlineStatus" class="status-dot">기기 안에서 처리 · 첫 모델 준비 후 오프라인</p>
+      </div>
+      <button id="historyButton" class="icon-button" type="button" aria-label="기록 열기">기록</button>
+    </header>
+
+    <section class="direction-card" aria-label="번역 방향">
+      <button id="directionButton" class="direction-button" type="button">
+        <span id="sourceLabel">영어</span><span class="swap" aria-hidden="true">⇄</span><span id="targetLabel">한국어</span>
+      </button>
+      <p>사진을 찍기 전에 원문 언어를 맞춰주세요.</p>
+    </section>
+
+    <section class="camera-card">
+      <div class="camera-frame">
+        <video id="cameraVideo" playsinline muted></video>
+        <img id="previewImage" alt="선택한 사진 미리보기" hidden>
+        <div id="cameraPlaceholder" class="camera-placeholder">
+          <strong>카메라로 비추거나 사진을 선택하세요</strong>
+          <span>사진과 텍스트는 서버로 전송되지 않습니다.</span>
+        </div>
+        <div class="guide" aria-hidden="true"></div>
+      </div>
+      <div class="camera-actions">
+        <label class="secondary-button" for="photoInput">사진 선택</label>
+        <input id="photoInput" type="file" accept="image/*" hidden>
+        <button id="cameraButton" class="secondary-button" type="button">카메라 켜기</button>
+        <button id="captureButton" class="primary-button" type="button" disabled>촬영해서 번역</button>
+      </div>
+      <label class="capture-link" for="cameraInput">기본 카메라 앱으로 찍기</label>
+      <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+    </section>
+
+    <section class="text-card">
+      <label for="textInput">텍스트 직접 입력</label>
+      <textarea id="textInput" rows="4" placeholder="번역할 영어 또는 한국어 문장을 입력하세요"></textarea>
+      <button id="textTranslateButton" class="primary-button wide" type="button">텍스트 번역</button>
+    </section>
+
+    <section class="prepare-card">
+      <div>
+        <strong>오프라인 준비</strong>
+        <p>현재 방향의 OCR·번역 모델을 미리 받아둡니다. 번역 모델은 방향당 약 52MB입니다.</p>
+      </div>
+      <button id="prepareButton" class="secondary-button" type="button">현재 방향 준비</button>
+    </section>
+
+    <p id="progressText" class="progress" role="status" aria-live="polite"></p>
+    <div class="progress-track" aria-hidden="true"><div id="progressBar"></div></div>
+
+    <section id="resultCard" class="result-card" hidden>
+      <div class="result-head">
+        <h2>번역 결과</h2>
+        <span id="engineLabel"></span>
+      </div>
+      <div class="tabs" role="tablist" aria-label="결과 보기">
+        <button class="tab active" data-tab="full" type="button">전체 번역</button>
+        <button class="tab" data-tab="pairs" type="button">줄별 대조</button>
+        <button class="tab" data-tab="original" type="button">원문</button>
+      </div>
+      <article id="fullResult" class="result-text"></article>
+      <div id="pairsResult" class="pairs" hidden></div>
+      <div id="originalResult" hidden>
+        <textarea id="originalEditor" rows="8" aria-label="OCR 원문 수정"></textarea>
+        <button id="retranslateButton" class="secondary-button wide" type="button">수정한 원문 다시 번역</button>
+      </div>
+      <div class="export-grid">
+        <button id="copyTranslationButton" type="button">번역 전체 복사</button>
+        <button id="copyOriginalButton" type="button">원문 전체 복사</button>
+        <button id="downloadTxtButton" type="button">TXT 저장</button>
+        <button id="downloadPngButton" type="button">번역 PNG 저장</button>
+        <button id="downloadOriginalPngButton" type="button">원본+번역 PNG</button>
+        <button id="shareButton" type="button">공유</button>
+      </div>
+    </section>
+
+    <section id="historyCard" class="history-card" hidden>
+      <div class="result-head">
+        <h2>로컬 기록</h2>
+        <button id="closeHistoryButton" class="icon-button" type="button">닫기</button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+      <button id="exportHistoryButton" class="secondary-button wide" type="button">기록 JSON 내보내기</button>
+    </section>
+
+    <footer>
+      OCR: Tesseract.js · 번역: Chrome Translator 또는 Bergamot/Mozilla 모델<br>
+      첫 모델 다운로드 때만 네트워크를 사용하고, 사진·텍스트는 전송하지 않습니다.
+    </footer>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

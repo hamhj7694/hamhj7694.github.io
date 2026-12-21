@@ -1,0 +1,1 @@
+{"name":"오프라인 카메라 번역","short_name":"카메라 번역","description":"영어와 한국어를 기기 안에서 OCR하고 번역합니다.","lang":"ko","start_url":"./","scope":"./","display":"standalone","background_color":"#eef2f7","theme_color":"#0f172a","icons":[{"src":"./icons/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]}
