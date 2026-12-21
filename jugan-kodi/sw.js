@@ -1,11 +1,13 @@
 /* 주간 코디 서비스 워커 — 앱 셸 캐시로 오프라인에서도 마지막 상태 표시 */
-const CACHE = 'jugan-kodi-v5';
+const CACHE = 'jugan-kodi-v6';
 const SHELL = [
   './',
   './index.html',
   './css/styles.css',
   './js/looks-data.js',
   './js/data.js',
+  './js/parser.js',
+  './js/place.js',
   './js/app.js',
   './manifest.webmanifest',
   './icons/icon.svg'
@@ -21,6 +23,14 @@ self.addEventListener('activate', (e) => {
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    for (const c of list) { if ('focus' in c) return c.focus(); }
+    return clients.openWindow('./');
+  }));
 });
 
 self.addEventListener('fetch', (e) => {

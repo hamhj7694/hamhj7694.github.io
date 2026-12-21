@@ -198,3 +198,26 @@ h2 { font-size: 18px; font-weight: 700; margin: 28px 0 12px; }
 
 .sheet { position: relative; }
 .sheet-close { position: absolute; top: 14px; right: 16px; width: 40px; height: 40px; font-size: 17px; color: var(--muted); }
+
+/* 2단계: 평가·날씨·자연어·패킹 */
+.rating-row { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+.swap-reason { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.weather-banner { margin-top: 12px; border: 1px solid #2563eb; border-radius: var(--radius); padding: 13px 14px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.weather-banner strong { font-size: 16px; color: #2563eb; }
+.weather-banner span { font-size: 14px; line-height: 1.55; }
+.weather-warn { margin-top: 12px; font-size: 14px; font-weight: 700; color: var(--warn); line-height: 1.55; }
+.person-row { margin-top: 12px; }
+.person-form { display: flex; gap: 8px; }
+.person-form input { flex: 1; border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; font-size: 16px; min-height: 48px; min-width: 0; }
+.person-form input:focus { outline: 2px solid var(--ink); outline-offset: -1px; }
+.nl-week { margin-top: 14px; }
+.nl-week label { display: block; font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+.nl-week input { flex: 1; border: 1px solid var(--ink); border-radius: var(--radius); padding: 12px; font-size: 16px; min-height: 48px; min-width: 0; }
+.nl-week input:focus { outline: 2px solid var(--ink); outline-offset: -1px; }
+.tag-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--surface); }
+.tag-chip button { font-size: 12px; color: var(--muted); padding: 2px; min-width: 24px; min-height: 24px; }
+.field input[type="time"], .field input[type="number"] { width: 100%; border: 1px solid var(--line); border-radius: var(--radius); padding: 13px 12px; font-size: 16px; background: #fff; min-height: 48px; }
+.place-card { margin-top: 10px; border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.place-card strong { font-size: 15px; }
+.place-card .sub { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+.place-card a.chip { text-decoration: none; white-space: nowrap; }
