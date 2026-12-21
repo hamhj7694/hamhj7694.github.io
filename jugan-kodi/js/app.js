@@ -32,18 +32,31 @@ let state = load() || {
     manualTemp: null
   }
 };
-let ui = { tab: 'week', view: 'look', selDate: todayIso(), closetFilter: 'all', onboardStep: 0, onboardDays: {}, regTab: 'basic' };
+state.wishlist = state.wishlist || [];
+state.settings.sizeTop = state.settings.sizeTop || '';
+state.settings.sizeBottom = state.settings.sizeBottom || '';
+state.settings.fitPref = state.settings.fitPref || '레귤러핏';
+state.settings.notifyMorning = state.settings.notifyMorning !== false;
+state.settings.notifyWeek = state.settings.notifyWeek !== false;
+let ui = { tab: 'week', view: 'look', selDate: todayIso(), weekOffset: 0, calMonthOffset: 0, closetQuery: '', closetCat: 'all', shopCat: 'all', shopSort: 'rec', closetFilter: 'all', onboardStep: 0, onboardDays: {}, regTab: 'basic' };
 
 function load() { try { return JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { return null; } }
 function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { toast('저장 공간이 부족해요. 사진 수를 줄여주세요'); } }
 
-function weekDates() { const mon = mondayOf(todayIso()); return Array.from({ length: 7 }, (_, i) => addDays(mon, i)); }
+function weekDates(offset) { const mon = addDays(mondayOf(todayIso()), (offset || 0) * 7); return Array.from({ length: 7 }, (_, i) => addDays(mon, i)); }
 function dayInfo(dateIso) {
   const d = new Date(dateIso + 'T00:00:00');
   const dow = d.getDay();
   const saved = state.days[dateIso] || {};
-  const occasion = saved.occasion || (dow === 0 || dow === 6 ? 'daily' : 'work');
-  return { date: dateIso, dow, occasion, person: saved.person || '', important: occasionById(occasion).important };
+  const holiday = holidayOf(dateIso);
+  const seasonal = seasonalContext(dateIso);
+  const occasion = saved.occasion || (holiday ? 'holiday' : (dow === 0 || dow === 6 ? 'daily' : 'work'));
+  const autoImportant = !saved.dismissImportant && ((holiday && holiday.important) || (seasonal && seasonal.important));
+  return {
+    date: dateIso, dow, occasion, person: saved.person || '', holiday, seasonal,
+    important: occasionById(occasion).important || !!autoImportant,
+    autoImportant: !!autoImportant, dismissed: !!saved.dismissImportant
+  };
 }
 function itemById(id) { return state.items.find((i) => i.id === id); }
 
@@ -70,7 +83,7 @@ async function fetchWeather() {
 function weatherOf(dateIso) {
   if (state.weather[dateIso]) return state.weather[dateIso];
   if (state.settings.manualTemp != null) return { temp: state.settings.manualTemp, rain: false };
-  return { temp: 8, rain: false };
+  return { temp: typicalTemp(dateIso), rain: false, seasonal: true };
 }
 
 /* ---------- 계획 엔진 ----------
@@ -91,7 +104,7 @@ function lastLaundryBefore(dateIso) {
 }
 function generateWeek(opts) {
   opts = opts || {};
-  const dates = weekDates();
+  const dates = weekDates(opts.weekOffset != null ? opts.weekOffset : ui.weekOffset);
   const infos = dates.map(dayInfo);
   const usage = {}; // itemId -> [dates worn in current plan]
   const newPlan = {};
@@ -123,7 +136,7 @@ function generateWeek(opts) {
       newPlan[info.date] = { itemIds: [], confirmed: false, reason: '입을 수 있는 코디가 부족해요. 옷을 더 등록하거나 쇼핑 진단을 확인해보세요.' };
     }
   }
-  state.plan = newPlan;
+  state.plan = Object.assign({}, state.plan, newPlan);
   save();
 }
 function pickOutfit(info, usage, reserved, personTops, excludeKey) {
@@ -147,6 +160,15 @@ function pickOutfit(info, usage, reserved, personTops, excludeKey) {
     s -= Math.abs((item.warmth || 1) - wantWarmth) * 8;
     if (info.person && item.category === 'top' && (personTops[info.person] || []).includes(item.id)) s -= 70;
     if (item.status === 'refundable') s -= 6;                    // 환불 가능 기간은 살짝 후순위
+    const ctx = info.holiday && info.holiday.pointColors ? info.holiday : info.seasonal;
+    if (ctx && ctx.pointColors && ctx.pointColors.includes(item.colorName)) s += 14; // 시즌 포인트 컬러
+    const season = seasonOf(info.date);
+    if (season === '여름' && item.material && item.material.includes('린넨')) s += 10;
+    if (season === '겨울' && item.material && item.material.includes('린넨')) s -= 30;
+    if (season === '겨울' && item.material && (item.material.includes('울') || item.material.includes('캐시미어'))) s += 8;
+    if (info.seasonal && info.seasonal.rainGear && item.category === 'shoes' && item.material === '가죽') s -= 16;
+    if (info.seasonal && info.seasonal.heat && (item.warmth || 1) >= 3) s -= 40;
+    if (info.seasonal && info.seasonal.cold && item.category === 'outer' && (item.warmth || 1) >= 3) s += 12;
     s += Math.random() * 4;                                      // 동점 흔들기
     return s;
   }
@@ -165,8 +187,10 @@ function pickOutfit(info, usage, reserved, personTops, excludeKey) {
   }
   if (!best) return null;
   const reasons = [];
+  if (info.holiday) reasons.push(`${info.holiday.name}이에요. ${info.holiday.tip}`);
+  else if (info.seasonal) reasons.push(info.seasonal.tip);
   if (info.important) reasons.push(`${occ.label}이라 먼저 고정했어요`);
-  reasons.push(`기온 ${w.temp}°${w.rain ? '·비 소식' : ''}에 맞췄어요`);
+  reasons.push(`${seasonOf(info.date)} 기온 ${w.temp}°${w.rain ? '·비 소식' : ''}에 맞췄어요`);
   const nextLaundry = state.settings.laundryDays.map((d) => DOW[d]).join('·');
   reasons.push(`빨래(${nextLaundry}) 전 반복 한도 안에서 골랐어요`);
   return { itemIds: best.itemIds, reason: reasons.join('. ') + '.' };
@@ -241,39 +265,22 @@ function sourceLabel(src) {
 function render() {
   const app = $('#app');
   if (!state.onboarded) { app.innerHTML = onboardHtml(); return; }
-  const views = { week: weekHtml, closet: closetHtml, register: registerHtml, shop: shopHtml, my: myHtml };
+  const views = { week: weekHtml, calendar: calendarHtml, closet: closetHtml, register: registerHtml, shop: shopHtml, my: myHtml };
   app.innerHTML = `
     <header class="topbar"><div class="logo">주간 코디<em>중요한 날부터 고정했어요</em></div>
     <button class="small" data-action="install" id="install-btn" hidden>앱 설치</button></header>
     <main>${views[ui.tab]()}</main>
-    ${ui.tab === 'week' ? ctaHtml() : ''}
+    ${ui.tab === 'week' || ui.tab === 'calendar' ? ctaHtml() : ''}
     <nav class="tabbar">
-      ${[['week', '▦', '이번 주'], ['closet', '▤', '옷장'], ['register', '', '등록'], ['shop', '◍', '쇼핑'], ['my', '○', '마이']]
+      ${[['week', '▦', '이번 주'], ['calendar', '▩', '캘린더'], ['register', '', '등록'], ['closet', '▤', '옷장'], ['shop', '◍', '상점'], ['my', '○', '마이']]
         .map(([id, ico, label]) => id === 'register'
-          ? `<button data-action="tab" data-tab="register" aria-label="등록"><span class="plus">＋</span></button>`
-          : `<button data-action="tab" data-tab="${id}" class="${ui.tab === id ? 'on' : ''}"><span class="ico">${ico}</span>${label}</button>`).join('')}
+          ? `<button data-action="tab" data-tab="register" aria-label="옷 등록" class="${ui.tab === 'register' ? 'on' : ''}"><span class="plus">＋</span><span>등록</span></button>`
+          : `<button data-action="tab" data-tab="${id}" class="${ui.tab === id ? 'on' : ''}" aria-current="${ui.tab === id ? 'page' : 'false'}"><span class="ico">${ico}</span>${label}</button>`).join('')}
     </nav>`;
   if (window.__installPrompt) { const b = $('#install-btn'); if (b) b.hidden = false; }
 }
 
-/* ----- 이번 주 ----- */
-function weekHtml() {
-  const dates = weekDates();
-  if (!dates.includes(ui.selDate)) ui.selDate = dates.includes(todayIso()) ? todayIso() : dates[0];
-  const sel = dayInfo(ui.selDate);
-  const plan = state.plan[ui.selDate] || { itemIds: [], reason: '' };
-  const items = plan.itemIds.map(itemById).filter(Boolean);
-  const { needs } = diagnose();
-  const laundryCount = state.items.filter((i) => i.status === 'laundry').length;
-  const strip = dates.map((date) => {
-    const info = dayInfo(date); const p = state.plan[date];
-    const isLaundry = state.settings.laundryDays.includes(info.dow);
-    return `<button class="day-cell ${date === ui.selDate ? 'sel' : ''} ${date === todayIso() ? 'today' : ''}" data-action="sel-day" data-date="${date}">
-      <div class="dow">${DOW[info.dow]}</div><div class="dnum">${Number(date.slice(8))}</div>
-      <div class="occ">${esc(occasionById(info.occasion).label)}</div>
-      <div class="marks">${info.important ? '<span class="pin">●</span>' : ''}${p && p.confirmed ? '<span class="check">✓</span>' : ''}${isLaundry ? '<span class="laundry-mark">빨래</span>' : ''}</div>
-    </button>`;
-  }).join('');
+function outfitBodyHtml(sel, plan, items) {
   let body = '';
   if (sel.occasion === 'rest') {
     body = `<div class="empty"><div class="big">☁</div><h2>쉬는 날이에요</h2><p class="muted">코디 계획 없이 편하게 입으세요.</p></div>`;
@@ -299,14 +306,51 @@ function weekHtml() {
       <div class="text-row"><div class="cat">${catLabel(i.category)}</div>
       <div class="desc">${esc(i.colorName)} ${esc(i.name.replace(/^[^ ]+ /, ''))} <span>· ${esc(i.fit || '')} · ${esc(i.material || '')}</span></div></div>`).join('')}</div>`;
   }
+  return body;
+}
+
+/* ----- 이번 주 ----- */
+function weekHtml() {
+  const dates = weekDates(ui.weekOffset);
+  if (!dates.includes(ui.selDate)) ui.selDate = dates.includes(todayIso()) ? todayIso() : dates[0];
+  if (!dates.some((d) => state.plan[d])) generateWeek();
+  const sel = dayInfo(ui.selDate);
+  const plan = state.plan[ui.selDate] || { itemIds: [], reason: '' };
+  const items = plan.itemIds.map(itemById).filter(Boolean);
+  const { needs } = diagnose();
+  const laundryCount = state.items.filter((i) => i.status === 'laundry').length;
+  const strip = dates.map((date) => {
+    const info = dayInfo(date); const p = state.plan[date];
+    const isLaundry = state.settings.laundryDays.includes(info.dow);
+    return `<button class="day-cell ${date === ui.selDate ? 'sel' : ''} ${date === todayIso() ? 'today' : ''} ${info.holiday ? 'holiday' : ''}" data-action="sel-day" data-date="${date}">
+      <div class="dow">${DOW[info.dow]}${date === todayIso() ? ' · 오늘' : ''}</div><div class="dnum">${Number(date.slice(5, 7))}/${Number(date.slice(8))}</div>
+      <div class="occ">${info.holiday ? esc(info.holiday.name) : esc(occasionById(info.occasion).label)}</div>
+      <div class="marks">${info.important ? '<span class="pin">●</span>' : ''}${p && p.confirmed ? '<span class="check">✓</span>' : ''}${isLaundry ? '<span class="laundry-mark">빨래</span>' : ''}</div>
+    </button>`;
+  }).join('');
+  const body = outfitBodyHtml(sel, plan, items);
+  const weekLabel = ui.weekOffset === 0 ? '이번 주' : ui.weekOffset === 1 ? '다음 주' : ui.weekOffset === -1 ? '지난주' : (ui.weekOffset > 0 ? ui.weekOffset + '주 뒤' : (-ui.weekOffset) + '주 전');
+  const rangeLabel = `${Number(dates[0].slice(0, 4))}년 ${Number(dates[0].slice(5, 7))}월 ${Number(dates[0].slice(8))}일 – ${Number(dates[6].slice(5, 7))}월 ${Number(dates[6].slice(8))}일`;
+  const weekHolidays = dates.map((d) => dayInfo(d)).filter((i) => i.holiday);
   return `
-    <p class="eyebrow">This Week</p>
-    <h1>이번 주, 중요한 날부터<br>고정했어요.</h1>
+    <p class="eyebrow">${weekLabel} · ${rangeLabel}</p>
+    <h1>${weekLabel}, 중요한 날부터<br>고정했어요.</h1>
+    <div class="week-nav">
+      <button class="chip" data-action="week-nav" data-d="-1">← 지난주</button>
+      ${ui.weekOffset !== 0 ? '<button class="chip on" data-action="week-nav" data-d="0">이번 주로</button>' : ''}
+      <button class="chip" data-action="week-nav" data-d="1">다음 주 →</button>
+    </div>
+    ${weekHolidays.length ? `<p class="holiday-note">${weekHolidays.map((i) => `${Number(i.date.slice(5, 7))}/${Number(i.date.slice(8))} ${esc(i.holiday.name)}`).join(' · ')} — 중요한 날로 먼저 고정해뒀어요</p>` : ''}
     <div class="week-strip">${strip}</div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
-      <strong>${fmtDate(ui.selDate)} · ${esc(occasionById(sel.occasion).label)}${sel.person ? ' · ' + esc(sel.person) : ''}</strong>
+      <strong>${fmtDate(ui.selDate)} · ${esc(occasionById(sel.occasion).label)}${sel.holiday ? ' · ' + esc(sel.holiday.name) : ''}${sel.person ? ' · ' + esc(sel.person) : ''}</strong>
       <span class="small">${weatherOf(ui.selDate).temp}°${weatherOf(ui.selDate).rain ? ' · 비' : ''} (서울)</span>
     </div>
+    ${(sel.holiday || sel.seasonal) ? `<div class="season-banner">
+      <strong>${esc(sel.holiday ? sel.holiday.name : sel.seasonal.label)}</strong>
+      <span>${esc(sel.holiday ? sel.holiday.tip : sel.seasonal.tip)}</span>
+      ${sel.autoImportant || sel.dismissed ? `<button class="chip ${sel.autoImportant ? 'on' : ''}" data-action="toggle-important">${sel.autoImportant ? '● 중요한 날로 고정됨 (해제)' : '중요한 날로 고정하기'}</button>` : ''}
+    </div>` : ''}
     <div class="chips">${OCCASIONS.map((o) => `<button class="chip ${sel.occasion === o.id ? 'on' : ''}" data-action="set-occasion" data-occ="${o.id}">${o.label}${o.important ? ' ●' : ''}</button>`).join('')}</div>
     <div class="seg" role="tablist">
       ${[['look', '착장 전신'], ['comp', '구성 카드'], ['text', '글씨 리스트']].map(([v, l]) =>
@@ -327,17 +371,80 @@ function ctaHtml() {
   </div>`;
 }
 
+
+/* ----- 캘린더 ----- */
+function calendarHtml() {
+  const now = new Date(todayIso() + 'T00:00:00');
+  const base = new Date(now.getFullYear(), now.getMonth() + ui.calMonthOffset, 1);
+  const year = base.getFullYear(), month = base.getMonth();
+  const firstIso = iso(base);
+  const gridStart = mondayOf(firstIso);
+  const cells = Array.from({ length: 42 }, (_, i) => addDays(gridStart, i));
+  const sel = dayInfo(ui.selDate);
+  const plan = state.plan[ui.selDate] || { itemIds: [], reason: '' };
+  const items = plan.itemIds.map(itemById).filter(Boolean);
+  const monthHolidays = cells.filter((d) => Number(d.slice(5, 7)) === month + 1 && holidayOf(d));
+  return `
+    <p class="eyebrow">Calendar</p>
+    <div class="cal-head">
+      <h1>${year}년 ${month + 1}월</h1>
+      <div class="week-nav" style="margin:0">
+        <button class="chip" data-action="cal-nav" data-d="-1">← 이전 달</button>
+        ${ui.calMonthOffset !== 0 ? '<button class="chip on" data-action="cal-nav" data-d="0">이번 달</button>' : ''}
+        <button class="chip" data-action="cal-nav" data-d="1">다음 달 →</button>
+      </div>
+    </div>
+    ${monthHolidays.length ? `<p class="holiday-note">${monthHolidays.map((d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8))} ${esc(holidayOf(d).name)}`).join(' · ')}</p>` : ''}
+    <div class="cal-dow">${['월', '화', '수', '목', '금', '토', '일'].map((d) => `<span>${d}</span>`).join('')}</div>
+    <div class="cal-grid">${cells.map((date) => {
+      const info = dayInfo(date); const p = state.plan[date];
+      const inMonth = Number(date.slice(5, 7)) === month + 1;
+      return `<button class="cal-cell ${inMonth ? '' : 'dim'} ${date === ui.selDate ? 'sel' : ''} ${date === todayIso() ? 'today' : ''} ${info.holiday ? 'holiday' : ''}" data-action="cal-day" data-date="${date}">
+        <span class="cal-num">${Number(date.slice(8))}</span>
+        ${info.holiday ? `<span class="cal-hol">${esc(info.holiday.name.replace('대체공휴일 ', '대체 '))}</span>` : `<span class="cal-occ">${esc(occasionById(info.occasion).label)}</span>`}
+        <span class="marks">${info.important ? '<span class="pin">●</span>' : ''}${p && p.confirmed ? '<span class="check">✓</span>' : ''}</span>
+      </button>`;
+    }).join('')}</div>
+    <div class="cal-detail">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>${fmtDate(ui.selDate)} · ${esc(occasionById(sel.occasion).label)}${sel.holiday ? ' · ' + esc(sel.holiday.name) : ''}</strong>
+        <button class="chip" data-action="goto-week">주간표에서 보기</button>
+      </div>
+      ${(sel.holiday || sel.seasonal) ? `<div class="season-banner">
+        <strong>${esc(sel.holiday ? sel.holiday.name : sel.seasonal.label)}</strong>
+        <span>${esc(sel.holiday ? sel.holiday.tip : sel.seasonal.tip)}</span>
+        ${sel.autoImportant || sel.dismissed ? `<button class="chip ${sel.autoImportant ? 'on' : ''}" data-action="toggle-important">${sel.autoImportant ? '● 중요한 날로 고정됨 (해제)' : '중요한 날로 고정하기'}</button>` : ''}
+      </div>` : ''}
+      <p class="small" style="margin-top:12px">이 날 일정 고르기</p>
+      <div class="chips">${OCCASIONS.map((o) => `<button class="chip ${sel.occasion === o.id ? 'on' : ''}" data-action="set-occasion" data-occ="${o.id}">${o.label}${o.important ? ' ●' : ''}</button>`).join('')}</div>
+      <div class="seg" role="tablist">
+        ${[['look', '착장 전신'], ['comp', '구성 카드'], ['text', '글씨 리스트']].map(([v, l]) =>
+          `<button data-action="view" data-view="${v}" class="${ui.view === v ? 'on' : ''}">${l}</button>`).join('')}
+      </div>
+      ${outfitBodyHtml(sel, plan, items)}
+      ${plan.reason && items.length ? `<p class="reason">${esc(plan.reason)}</p>` : ''}
+      ${state.lookbook.some((l) => l.date === ui.selDate) ? '<p class="holiday-note" style="color:var(--ok)">✓ 이 날 착장이 룩북에 기록돼 있어요</p>' : ''}
+    </div>`;
+}
+
 /* ----- 옷장 ----- */
 function closetHtml() {
   const filters = [['all', '전체'], ['owned', '보유 중'], ['shipping', '배송 중'], ['refundable', '환불 가능 기간'], ['laundry', '세탁 중']];
-  const list = state.items.filter((i) => ui.closetFilter === 'all' || i.status === ui.closetFilter
-    || (ui.closetFilter === 'owned' && ['owned', 'refundable'].includes(i.status)));
+  const q = ui.closetQuery.trim();
+  const list = state.items.filter((i) => (ui.closetFilter === 'all' || i.status === ui.closetFilter
+    || (ui.closetFilter === 'owned' && ['owned', 'refundable'].includes(i.status)))
+    && (ui.closetCat === 'all' || i.category === ui.closetCat)
+    && (!q || i.name.includes(q) || (i.colorName || '').includes(q) || catLabel(i.category).includes(q)));
   const laundry = state.items.filter((i) => i.status === 'laundry');
   return `
-    <p class="eyebrow">Wardrobe</p><h1>옷장</h1>
-    <p class="muted" style="margin-top:6px">총 ${state.items.length}벌 · 출처와 상관없이 전부 코디 대상이에요.</p>
+    <p class="eyebrow">Wardrobe</p>
+    <div class="cal-head"><h1>내 옷장 관리</h1>
+      <button class="btn btn-primary btn-sm" data-action="tab" data-tab="register">＋ 옷 등록</button></div>
+    <p class="muted" style="margin-top:6px">총 ${state.items.length}벌 · 옷을 눌러 수정·상태 변경·삭제를 할 수 있어요. 출처와 상관없이 전부 코디 대상이에요.</p>
     ${laundry.length ? `<div class="banner"><span><strong>세탁 바구니 ${laundry.length}벌</strong><span class="small">빨래가 끝나면 깨끗한 상태로 돌려놓으세요</span></span><button class="btn btn-primary btn-sm" data-action="laundry-done">빨래 완료</button></div>` : ''}
+    <div class="field" style="margin:12px 0 0"><input type="text" id="closet-search" placeholder="옷 이름·색상·카테고리 검색" value="${esc(ui.closetQuery)}"></div>
     <div class="chips">${filters.map(([id, l]) => `<button class="chip ${ui.closetFilter === id ? 'on' : ''}" data-action="closet-filter" data-f="${id}">${l}</button>`).join('')}</div>
+    <div class="chips" style="margin-top:0">${[['all', '전 카테고리']].concat(CATEGORIES.map((c) => [c.id, c.label])).map(([id, l]) => `<button class="chip ${ui.closetCat === id ? 'on' : ''}" data-action="closet-cat" data-c="${id}">${l}</button>`).join('')}</div>
     ${list.length ? `<div class="grid">${list.map((i) => `
       <button class="card" data-action="item-sheet" data-id="${i.id}">
         <div class="thumb">${thumbHtml(i)}</div>
@@ -345,6 +452,8 @@ function closetHtml() {
         <div class="meta">${catLabel(i.category)} · ${esc(i.colorName)} · 착용 ${i.wearCount || 0}회</div>
         <div style="margin-top:4px">${statusBadge(i) || `<span class="badge aff">${sourceLabel(i.source)}</span>`}</div>
       </button>`).join('')}</div>`
+    : state.items.length ? `<div class="empty"><div class="big">▤</div><h2>조건에 맞는 옷이 없어요</h2><p class="muted">검색어나 필터를 바꿔보세요.</p>
+       <p style="margin-top:16px"><button class="btn btn-ghost btn-sm" data-action="closet-reset">필터 초기화</button></p></div>`
     : `<div class="empty"><div class="big">▤</div><h2>아직 옷이 없어요</h2><p class="muted">기본템 칩부터 가볍게 등록해보세요.</p>
        <p style="margin-top:16px"><button class="btn btn-primary btn-sm" data-action="tab" data-tab="register">옷 등록하기</button></p></div>`}
   `;
@@ -396,19 +505,31 @@ function productCard(p, need) {
     ${need ? `<div class="combo">내 옷장과 조합 ${need.combos}개 열림</div>
     <div class="meta">${esc(need.label)}이(가) 부족해서 추천해요</div>` : ''}
     <div class="price">${won(p.price)} <span class="small">데모 가격</span></div>
-    <button class="btn ${need ? 'btn-primary' : 'btn-ghost'} btn-sm" style="width:100%;margin-top:8px" data-action="buy" data-id="${p.id}">구매하기</button>
+    <div style="display:flex;gap:6px;margin-top:8px">
+      <button class="btn ${need ? 'btn-primary' : 'btn-ghost'} btn-sm" style="flex:1" data-action="buy" data-id="${p.id}">구매하기</button>
+      <button class="btn btn-ghost btn-sm" data-action="wish" data-id="${p.id}" aria-label="찜하기">${state.wishlist.includes(p.id) ? '♥ 찜함' : '♡ 찜'}</button>
+    </div>
   </div>`;
 }
 function shopHtml() {
   const { recs, needs, dontBuy } = recommendedProducts();
   return `
-    <p class="eyebrow">Shop</p><h1>쇼핑</h1>
+    <p class="eyebrow">Shop</p><h1>상점</h1>
+    <p class="muted" style="margin-top:6px">부족한 옷을 진단해서 추천하고, 자체 상품과 제휴 상품을 여기서 살 수 있어요.</p>
     <div class="banner" style="cursor:default"><span><strong>지금은 데모 상품이에요</strong><span class="small">실제 제휴 연결 후 교체됩니다. 진단은 광고가 바꾸지 않아요.</span></span></div>
     ${needs.length ? `<h2>병목 진단</h2>${needs.map((n) => `<p class="reason" style="margin-top:10px"><strong>${esc(n.example)}</strong> 같은 ${esc(n.label)}이(가) ${n.have}벌이라 코디 ${n.blocked}개가 막혀 있어요. 채우면 조합 ${n.combos}개가 열려요.</p>`).join('')}` : '<h2>병목 진단</h2><p class="muted">지금 옷장으로 이번 주 코디가 막히는 곳은 없어요.</p>'}
     ${dontBuy.map((d) => `<p class="reason" style="margin-top:10px;border-color:var(--warn)"><strong>사지 마세요.</strong> ${esc(d.colorName)} ${catLabel(d.category)}이(가) 이미 ${d.count}벌 있어요.</p>`).join('')}
     ${recs.length ? `<h2>내 옷장에 맞는 추천</h2><div class="grid">${recs.map((r) => productCard(r.product, r.need)).join('')}</div>` : ''}
+    ${state.wishlist.length ? `<h2>위시리스트</h2>
+      ${needs.some((n) => state.wishlist.some((id) => { const p = SHOP_PRODUCTS.find((x) => x.id === id); return p && p.category === n.cat; }))
+        ? '<p class="reason">찜한 상품 중에 지금 병목을 풀어주는 게 있어요.</p>' : ''}
+      <div class="grid">${state.wishlist.map((id) => SHOP_PRODUCTS.find((x) => x.id === id)).filter(Boolean).map((p) => productCard(p, null)).join('')}</div>` : ''}
     <h2>전체 상품</h2>
-    <div class="grid">${SHOP_PRODUCTS.map((p) => productCard(p, null)).join('')}</div>
+    <div class="chips">${[['all', '전체']].concat(CATEGORIES.map((c) => [c.id, c.label])).map(([id, l]) => `<button class="chip ${ui.shopCat === id ? 'on' : ''}" data-action="shop-cat" data-c="${id}">${l}</button>`).join('')}</div>
+    <div class="chips" style="margin-top:0">${[['rec', '추천순'], ['low', '낮은 가격순'], ['high', '높은 가격순']].map(([id, l]) => `<button class="chip ${ui.shopSort === id ? 'on' : ''}" data-action="shop-sort" data-s="${id}">${l}</button>`).join('')}</div>
+    <div class="grid">${SHOP_PRODUCTS.filter((p) => ui.shopCat === 'all' || p.category === ui.shopCat)
+      .slice().sort((a, b) => ui.shopSort === 'low' ? a.price - b.price : ui.shopSort === 'high' ? b.price - a.price : 0)
+      .map((p) => productCard(p, null)).join('') || '<p class="muted">이 카테고리 상품이 아직 없어요.</p>'}</div>
   `;
 }
 
@@ -446,6 +567,21 @@ function myHtml() {
       <div class="list-row"><span>${fmtDate(l.date)} · ${esc(occasionById(l.occasion).label)}
       <span class="sub">${l.itemIds.map((id) => { const i = itemById(id); return i ? esc(i.name) : ''; }).filter(Boolean).join(' + ')}</span></span></div>`).join('')
     : '<p class="muted">확정한 착장이 여기 쌓여요.</p>'}
+    <h2>내 정보</h2>
+    <div class="field"><label>상의 사이즈</label>
+      <div class="chips">${['S', 'M', 'L', 'XL', 'XXL'].map((v) => `<button class="chip ${s.sizeTop === v ? 'on' : ''}" data-action="size-top" data-v="${v}">${v}</button>`).join('')}</div></div>
+    <div class="field"><label>하의 사이즈</label>
+      <div class="chips">${['28', '30', '32', '34', '36'].map((v) => `<button class="chip ${s.sizeBottom === v ? 'on' : ''}" data-action="size-bottom" data-v="${v}">${v}</button>`).join('')}</div></div>
+    <div class="field"><label>핏 선호</label>
+      <div class="chips">${['슬림핏', '레귤러핏', '세미오버핏', '오버핏', '와이드핏'].map((v) => `<button class="chip ${s.fitPref === v ? 'on' : ''}" data-action="fit-pref" data-v="${v}">${v}</button>`).join('')}</div></div>
+    <h2>알림 설정</h2>
+    <button class="list-row" data-action="notify" data-k="notifyMorning"><span>아침 오늘 코디 알림<span class="sub">매일 아침 오늘 입을 코디를 알려줘요 (앱 알림 연결 전 자리)</span></span><span class="switch ${s.notifyMorning ? 'on' : ''}"></span></button>
+    <button class="list-row" data-action="notify" data-k="notifyWeek"><span>일요일 주간표 알림<span class="sub">다음 주 계획이 준비되면 알려줘요</span></span><span class="switch ${s.notifyWeek ? 'on' : ''}"></span></button>
+    <h2>도움말</h2>
+    <details class="faq"><summary>중요한 날은 어떻게 정해지나요?</summary><p>면접·데이트·상견례·소개팅과 크리스마스·설날·추석 같은 공휴일은 중요한 날 후보로 먼저 고정해요. 캘린더에서 날짜를 눌러 해제할 수 있어요.</p></details>
+    <details class="faq"><summary>착장 이미지는 내 옷인가요?</summary><p>지금은 일정 유형에 맞는 AI 생성 데모 착장이에요. 실제 생성 API를 연결하면 내 옷 기준으로 교체됩니다.</p></details>
+    <details class="faq"><summary>배송 중인 옷은 코디에 들어가나요?</summary><p>도착 예정일 이후 코디에만 포함돼요. 환불 가능 기간인 옷은 태그 주의 표시가 붙어요.</p></details>
+    <details class="faq"><summary>내 데이터는 어디에 저장되나요?</summary><p>이 기기의 브라우저에만 저장돼요. 마이에서 JSON으로 백업할 수 있어요.</p></details>
     <h2>데이터</h2>
     <button class="list-row" data-action="export-data"><span>데이터 내보내기<span class="sub">JSON 파일로 백업</span></span><span>→</span></button>
     <button class="list-row" data-action="reset-data"><span>전체 초기화<span class="sub">옷장·계획·사진을 모두 지워요</span></span><span>→</span></button>
@@ -474,8 +610,9 @@ function onboardHtml() {
       <p class="muted" style="margin-top:10px">요일을 눌러 일정을 고르세요. 중요한 날(●)부터 고정해요.</p>
       ${dates.map((date) => {
         const info = { dow: new Date(date + 'T00:00:00').getDay() };
-        const occ = ui.onboardDays[date] || (info.dow === 0 || info.dow === 6 ? 'daily' : 'work');
-        return `<div class="field"><label>${fmtDate(date)}</label>
+        const occ = ui.onboardDays[date] || (holidayOf(date) ? 'holiday' : (info.dow === 0 || info.dow === 6 ? 'daily' : 'work'));
+        const hol = holidayOf(date);
+        return `<div class="field"><label>${fmtDate(date)}${hol ? ' · ' + esc(hol.name) : ''}</label>
           <div class="chips" style="margin:0">${OCCASIONS.map((o) => `<button class="chip ${occ === o.id ? 'on' : ''}" data-action="onboard-occ" data-date="${date}" data-occ="${o.id}">${o.label}${o.important ? ' ●' : ''}</button>`).join('')}</div></div>`;
       }).join('')}
       <button class="btn btn-primary" style="width:100%;margin-top:10px" data-action="onboard-next">다음: 옷 등록</button></div>`;
@@ -492,7 +629,7 @@ function onboardHtml() {
 
 /* ----- 바텀시트 ----- */
 function openSheet(html) {
-  $('#sheet-root').innerHTML = `<div class="sheet-backdrop" data-action="close-sheet"><div class="sheet"><div class="grab"></div>${html}</div></div>`;
+  $('#sheet-root').innerHTML = `<div class="sheet-backdrop" data-action="close-sheet"><div class="sheet"><div class="grab"></div><button class="sheet-close" data-action="close-sheet" aria-label="닫기">✕</button>${html}</div></div>`;
 }
 function closeSheet() { $('#sheet-root').innerHTML = ''; }
 function itemSheet(id) {
@@ -508,8 +645,11 @@ function itemSheet(id) {
       ${i.refundUntil ? `<div class="kv"><span>환불 마감일</span><span>${fmtDate(i.refundUntil)}</span></div>` : ''}
       <div class="kv"><span>착용 횟수</span><span>${i.wearCount || 0}회</span></div>
       <div class="kv"><span>마지막 착용</span><span>${i.lastWorn ? fmtDate(i.lastWorn) : '아직 없음'}</span></div>
+      ${(() => { const hist = state.lookbook.filter((l) => l.itemIds.includes(i.id)); return hist.length
+        ? `<div class="kv"><span>착용 기록</span><span>${hist.slice(-5).reverse().map((l) => fmtDate(l.date)).join(', ')}</span></div>` : ''; })()}
     </div>
     <div class="action-list" style="margin-top:10px">
+      <button data-action="edit-item" data-id="${i.id}">편집하기 (이름·카테고리·색상·상태) <span>→</span></button>
       ${inPlan ? `<button data-action="swap-item" data-id="${i.id}">이 아이템만 교체하기 <span>→</span></button>
       <button data-action="exclude-item" data-id="${i.id}">이번 주 코디에서 제외하기 <span>→</span></button>` : ''}
       ${i.status === 'shipping' ? `<button data-action="arrived" data-id="${i.id}">도착했어요 (환불 가능 기간 시작) <span>→</span></button>` : ''}
@@ -517,8 +657,34 @@ function itemSheet(id) {
       <button data-action="return-item" data-id="${i.id}">반품하기로 했어요 <span>→</span></button>` : ''}
       ${i.status === 'owned' || i.status === 'refundable' ? `<button data-action="to-laundry" data-id="${i.id}">세탁 바구니에 넣기 <span>→</span></button>` : ''}
       ${i.status === 'laundry' ? `<button data-action="from-laundry" data-id="${i.id}">빨래 완료로 돌리기 <span>→</span></button>` : ''}
-      <button data-action="delete-item" data-id="${i.id}" style="color:var(--accent)">옷장에서 삭제하기 <span>→</span></button>
+      <button data-action="delete-item-ask" data-id="${i.id}" style="color:var(--accent)">옷장에서 삭제하기 <span>→</span></button>
     </div>`);
+}
+
+function editItemSheet(id) {
+  const i = itemById(id); if (!i) return;
+  openSheet(`
+    <h3>옷 편집</h3>
+    <form id="edit-item-form" data-id="${i.id}">
+      <div class="field"><label>이름</label><input type="text" name="name" required value="${esc(i.name)}"></div>
+      <div class="field"><label>카테고리</label><select name="category">${CATEGORIES.map((c) => `<option value="${c.id}" ${i.category === c.id ? 'selected' : ''}>${c.label}</option>`).join('')}</select></div>
+      <div class="field"><label>색상</label><input type="text" name="colorName" value="${esc(i.colorName || '')}"></div>
+      <div class="field"><label>핏</label><input type="text" name="fit" value="${esc(i.fit || '')}"></div>
+      <div class="field"><label>소재</label><input type="text" name="material" value="${esc(i.material || '')}"></div>
+      <div class="field"><label>격식 (1 캐주얼 ~ 5 포멀)</label><select name="formality">${[1,2,3,4,5].map((n) => `<option value="${n}" ${i.formality === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="field"><label>두께 (1 얇음 ~ 3 두꺼움)</label><select name="warmth">${[1,2,3].map((n) => `<option value="${n}" ${i.warmth === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="field"><label>상태</label><select name="status">${[['owned','보유 중'],['shipping','배송 중'],['refundable','환불 가능 기간'],['returning','교환·반품 중'],['laundry','세탁 중']].map(([v,l]) => `<option value="${v}" ${i.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <button class="btn btn-primary" style="width:100%" type="submit">저장하기</button>
+      <button class="btn btn-ghost" style="width:100%;margin-top:8px" type="button" data-action="close-sheet">취소</button>
+    </form>`);
+}
+function deleteItemSheet(id) {
+  const i = itemById(id); if (!i) return;
+  openSheet(`
+    <h3>${esc(i.name)} 삭제할까요?</h3>
+    <p class="muted" style="margin:8px 0 18px">옷장과 코디 계획에서 사라져요. 되돌릴 수 없어요.</p>
+    <button class="btn btn-primary" style="width:100%;background:var(--accent)" data-action="delete-item" data-id="${i.id}">삭제하기</button>
+    <button class="btn btn-ghost" style="width:100%;margin-top:8px" data-action="close-sheet">취소</button>`);
 }
 function buySheet(productId) {
   const p = SHOP_PRODUCTS.find((x) => x.id === productId); if (!p) return;
@@ -557,7 +723,32 @@ const actions = {
   'tab': (el) => { ui.tab = el.dataset.tab; render(); window.scrollTo(0, 0); },
   'view': (el) => { ui.view = el.dataset.view; render(); },
   'sel-day': (el) => { ui.selDate = el.dataset.date; render(); },
+  'week-nav': (el) => {
+    const d = Number(el.dataset.d);
+    ui.weekOffset = d === 0 ? 0 : ui.weekOffset + d;
+    const dates = weekDates(ui.weekOffset);
+    ui.selDate = dates.includes(todayIso()) ? todayIso() : dates[0];
+    generateWeek(); render();
+  },
+  'cal-nav': (el) => { const d = Number(el.dataset.d); ui.calMonthOffset = d === 0 ? 0 : ui.calMonthOffset + d; render(); },
+  'cal-day': (el) => {
+    ui.selDate = el.dataset.date;
+    const diff = Math.round((new Date(mondayOf(ui.selDate)) - new Date(mondayOf(todayIso()))) / 604800000);
+    ui.weekOffset = diff;
+    if (!state.plan[ui.selDate]) generateWeek();
+    render();
+  },
+  'goto-week': () => { ui.tab = 'week'; render(); window.scrollTo(0, 0); },
+  'edit-item': (el) => editItemSheet(el.dataset.id),
+  'delete-item-ask': (el) => deleteItemSheet(el.dataset.id),
+  'toggle-important': () => {
+    const prev = state.days[ui.selDate] || {};
+    state.days[ui.selDate] = { ...prev, dismissImportant: !prev.dismissImportant };
+    save(); generateWeek(); render();
+    toast(state.days[ui.selDate].dismissImportant ? '중요한 날 고정을 해제했어요' : '중요한 날로 고정했어요');
+  },
   'set-occasion': (el) => {
+    ui.weekOffset = Math.round((new Date(mondayOf(ui.selDate)) - new Date(mondayOf(todayIso()))) / 604800000);
     const prev = state.days[ui.selDate] || {};
     state.days[ui.selDate] = { ...prev, occasion: el.dataset.occ };
     if (state.plan[ui.selDate]) state.plan[ui.selDate].confirmed = false;
@@ -611,6 +802,19 @@ const actions = {
   },
   'laundry-done': () => { state.items.forEach((i) => { if (i.status === 'laundry') i.status = 'owned'; }); save(); replanKeepingConfirmed(); toast('빨래 완료! 다시 입을 수 있어요'); },
   'closet-filter': (el) => { ui.closetFilter = el.dataset.f; render(); },
+  'closet-cat': (el) => { ui.closetCat = el.dataset.c; render(); },
+  'closet-reset': () => { ui.closetFilter = 'all'; ui.closetCat = 'all'; ui.closetQuery = ''; render(); },
+  'shop-cat': (el) => { ui.shopCat = el.dataset.c; render(); },
+  'shop-sort': (el) => { ui.shopSort = el.dataset.s; render(); },
+  'wish': (el) => {
+    const id = el.dataset.id;
+    state.wishlist = state.wishlist.includes(id) ? state.wishlist.filter((x) => x !== id) : state.wishlist.concat(id);
+    save(); render(); toast(state.wishlist.includes(id) ? '위시리스트에 담았어요' : '위시리스트에서 뺐어요');
+  },
+  'size-top': (el) => { state.settings.sizeTop = el.dataset.v; save(); render(); },
+  'size-bottom': (el) => { state.settings.sizeBottom = el.dataset.v; save(); render(); },
+  'fit-pref': (el) => { state.settings.fitPref = el.dataset.v; save(); render(); },
+  'notify': (el) => { const k = el.dataset.k; state.settings[k] = !state.settings[k]; save(); render(); },
   'reg-tab': (el) => { ui.regTab = el.dataset.t; render(); },
   'add-basic': (el) => {
     const b = BASIC_ITEMS[Number(el.dataset.idx)];
@@ -696,6 +900,15 @@ function readPhoto(file, maxSize) {
     img.src = URL.createObjectURL(file);
   });
 }
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'closet-search') {
+    ui.closetQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    const inp = $('#closet-search');
+    if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+  }
+});
 document.addEventListener('change', async (e) => {
   if (e.target.id === 'photo-input') {
     const files = Array.from(e.target.files || []);
@@ -733,6 +946,16 @@ document.addEventListener('change', async (e) => {
   }
 });
 document.addEventListener('submit', (e) => {
+  if (e.target.id === 'edit-item-form') {
+    e.preventDefault();
+    const i = itemById(e.target.dataset.id); if (!i) return;
+    const fd = new FormData(e.target);
+    i.name = fd.get('name'); i.category = fd.get('category'); i.colorName = fd.get('colorName');
+    i.fit = fd.get('fit'); i.material = fd.get('material');
+    i.formality = Number(fd.get('formality')); i.warmth = Number(fd.get('warmth')); i.status = fd.get('status');
+    save(); closeSheet(); generateWeek(); render(); toast('옷 정보를 저장했어요');
+    return;
+  }
   if (e.target.id !== 'link-form') return;
   e.preventDefault();
   const fd = new FormData(e.target);
@@ -755,6 +978,6 @@ window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); wind
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }
-if (state.onboarded && !Object.keys(state.plan).length) generateWeek();
+if (state.onboarded && !weekDates(0).some((d) => state.plan[d])) generateWeek({ weekOffset: 0 });
 render();
 fetchWeather();
