@@ -1,6 +1,8 @@
+import { compatible, protectedParts, proofread } from './correction.js';
+
 // Keep OCR evidence, never the camera frames. Coordinates are comparable within
 // a frame only. Across frames we align original text, never its translation.
-const keyOf = s =>
+const keyOf = (s) =>
   s
     .normalize('NFKC')
     .toLowerCase()
@@ -8,8 +10,8 @@ const keyOf = s =>
 const listStart = /^(?:[•●▪►–—-]\s*|\d{1,3}[.)]\s+|\([a-z\d]+\)\s+)/i;
 const endMark = /[.!?。？！…]["'”’)\]]*$/;
 const abbreviation = /(?:\b(?:Mr|Ms|Mrs|Dr|Prof|St|e\.g|i\.e|vs|No)|(?:[A-Za-z]\.)+[A-Za-z])\.$/i;
-const finished = s => endMark.test(s) && !abbreviation.test(s);
-const height = b => Math.max(0.001, b.y1 - b.y0);
+const finished = (s) => endMark.test(s) && !abbreviation.test(s);
+const height = (b) => Math.max(0.001, b.y1 - b.y0);
 function separate(a, b) {
   if (!a) return false;
   if (listStart.test(b.source)) return true;
@@ -34,19 +36,18 @@ function row(line) {
   return {
     id: ++serial,
     source,
+    original: line.original ?? source,
+    review: line.review,
+    scores: line.scores || [],
     key,
     confidence: line.confidence ?? 90,
     bbox: line.bbox || null,
-    numbers:
-      source
-        .normalize('NFKC')
-        .match(/(?:[-+₩$€¥£]?\d+(?:[.,:]\d+)*[%]?)|(?:\b[A-Z]\b)/g)
-        ?.join('|') || '',
+    numbers: protectedParts(source),
     negated: /\b(?:not|never|no|without)\b|n['’]t\b|않|없|금지/i.test(source)
   };
 }
 function ordered(lines) {
-  const rows = lines.map(row).filter(l => l.key);
+  const rows = lines.map(row).filter((l) => l.key);
   rows.sort((a, b) => {
     const x = a.bbox,
       y = b.bbox;
@@ -55,14 +56,14 @@ function ordered(lines) {
     return x.y0 - y.y0;
   });
   // Require a continuous gutter with several overlapping rows on each side.
-  if (rows.length >= 6 && rows.every(r => r.bbox)) {
+  if (rows.length >= 6 && rows.every((r) => r.bbox)) {
     const byX = [...rows].sort((a, b) => a.bbox.x0 - b.bbox.x0);
     let edge = 0;
     for (let i = 0; i < byX.length - 1; i++) {
       edge = Math.max(edge, byX[i].bbox.x1);
       if (i < 2 || byX.length - i < 4 || byX[i + 1].bbox.x0 - edge < 0.055) continue;
-      const a = rows.filter(l => l.bbox.x1 <= edge),
-        b = rows.filter(l => l.bbox.x0 > edge);
+      const a = rows.filter((l) => l.bbox.x1 <= edge),
+        b = rows.filter((l) => l.bbox.x0 > edge);
       if (a.at(-1).bbox.y0 <= b[0].bbox.y1 || b.at(-1).bbox.y0 <= a[0].bbox.y1) continue;
       rows.splice(0, rows.length, ...a, ...b);
       break;
@@ -99,13 +100,20 @@ function similarity(a, b) {
     }
     if (min > limit) return 0;
   }
-  return cost[y.length] <= limit ? 1 - cost[y.length] / n : 0;
+  return cost[y.length] <= limit && compatible(a.source, b.source) ? 1 - cost[y.length] / n : 0;
 }
 
+// A vote belongs to a matched line, never to an entire page. Don't mutate
+// candidates while searching for the best matching section. Only the winning
+// alignment is committed. Repeated weak reads cannot displace a strong one.
 function better(a, b) {
-  if (a.source === b.source || a.manual) return a;
-  const score = l => l.confidence + (finished(l.source) ? 3 : 0);
-  return b.manual || score(b) > score(a) + 2 ? { ...b, gap: a.gap, id: a.id } : a;
+  if (a.manual) return a;
+  const votes = [...(a.votes || [a.source]), ...(b.votes || [b.source])].slice(-5);
+  const score = (l) =>
+    l.confidence + (finished(l.source) ? 3 : 0) + Math.min(2, votes.filter((v) => v === l.source).length - 1) * 7;
+  const change = a.source !== b.source && score(b) > score(a) + 2;
+  if (!change) return { ...a, votes };
+  return { ...b, original: a.original, gap: a.gap, id: a.id, votes };
 }
 
 // Weighted monotone alignment. Repeated lines are different occurrences. A
@@ -152,18 +160,18 @@ function align(old, incoming) {
     hit = hit.from;
   }
   matches.reverse();
-  if (matches.every(m => m.strength < 0.5)) return null;
+  if (matches.every((m) => m.strength < 0.5)) return null;
   const first = matches[0],
     last = matches.at(-1);
   const full = matches.length === incoming.length || matches.length === old.length;
-  const single = new Set(matches.map(m => old[m.i].key)).size === 1;
+  const single = new Set(matches.map((m) => old[m.i].key)).size === 1;
   if (!full && single) {
     const line = old[first.i];
     if (
       line.key.length < (/[가-힣]/.test(line.key) ? 4 : 7) ||
       (first.i && first.j) ||
       (last.i < old.length - 1 && last.j < incoming.length - 1) ||
-      old.filter(x => x.key === line.key).length > 1
+      old.filter((x) => x.key === line.key).length > 1
     )
       return null;
   }
@@ -175,7 +183,7 @@ function align(old, incoming) {
   for (const { i, j, strength } of matches) {
     const a = old.slice(oi, i),
       b = incoming.slice(ni, j);
-    if (a.length && b.length && a.map(l => l.key).join('') !== b.map(l => l.key).join('')) {
+    if (a.length && b.length && a.map((l) => l.key).join('') !== b.map((l) => l.key).join('')) {
       // Conflicting interiors (e.g. prices) are independent evidence.
       return null;
     }
@@ -205,6 +213,7 @@ function overlap(a, b) {
     if (x.length >= 10 && x === keyOf(right.slice(0, n).join(''))) {
       return {
         ...row({
+          scores: [...a.scores, ...b.scores.slice(n)],
           source: a.source + ' ' + right.slice(n).join(' '),
           confidence: Math.min(a.confidence, b.confidence)
         }),
@@ -256,32 +265,64 @@ function units(rows, lang, photo) {
       prev = chunks.at(-1);
     if (prev && continues(rows[i - 1], l, lang) && prev.source.length + l.source.length < 760) {
       prev.source = joined(prev.source, l.source);
+      prev.original = joined(prev.original, l.original);
+      prev.scores.push(...l.scores);
+      prev.confidence = Math.min(prev.confidence, l.confidence);
+      prev.review ||= l.review;
       if (photo) prev.bbox = union(prev.bbox, l.bbox);
     } else {
       chunks.push({
         id: l.id,
         source: l.source,
+        original: l.original,
+        confidence: l.confidence,
+        scores: [...l.scores],
+        review: l.review,
         bbox: photo ? l.bbox : null,
         lineHeight: photo && l.bbox ? height(l.bbox) : 0,
         paragraph: l.gap || i === 0
       });
     }
   }
-  if (photo) return chunks;
+  if (photo) return chunks.map((unit) => proofread(unit, lang));
   const output = [];
   let count = 0;
   for (const piece of chunks) {
     // Split at sentence boundaries, retaining punctuation, abbreviations,
     // decimals and quotation marks. Keep long runs readable on small screens.
-    const sentences = [];
-    for (const part of piece.source.split(/(?<=[.!?。？！]["”’)]?)\s+(?=[A-Z0-9가-힣"'“‘])/u)) {
-      if (sentences.length && abbreviation.test(sentences.at(-1))) sentences[sentences.length - 1] += ' ' + part;
-      else sentences.push(part);
-    }
+    const split = (text) => {
+      const sentences = [];
+      for (const part of text.split(/(?<=[.!?。？！]["”’)]?)\s+(?=[A-Z0-9가-힣"'“‘])/u)) {
+        if (sentences.length && abbreviation.test(sentences.at(-1)))
+          sentences[sentences.length - 1] += ' ' + part;
+        else sentences.push(part);
+      }
+      return sentences;
+    };
+    const sentences = split(piece.source);
+    const originals = piece.original === piece.source ? sentences : split(piece.original);
+    let offset = 0;
     for (let i = 0; i < sentences.length; i++) {
       const paragraph = (piece.paragraph && i === 0) || count >= 5 || listStart.test(sentences[i]);
       count = paragraph ? 1 : count + 1;
-      output.push({ id: piece.id + '-' + i, source: sentences[i], paragraph, bbox: null });
+      const countWords = sentences[i].split(/\s+/).length;
+      const scores = piece.scores.slice(offset, i === sentences.length - 1 ? undefined : offset + countWords);
+      offset += countWords;
+      output.push(
+        proofread(
+          {
+            id: piece.id + '-' + i,
+            source: sentences[i],
+            paragraph,
+            bbox: null,
+            original: originals.length === sentences.length ? originals[i] : piece.original,
+            confidence: piece.confidence,
+            review: piece.review,
+            scores
+          },
+          lang
+        )
+      );
     }
   }
   return output;
@@ -302,22 +343,26 @@ export class ScanDocument {
     const seen = ordered(lines);
     // A low-confidence fragment cannot permanently pollute a document on
     // the first sighting. Confirm it in a subsequent frame.
-    let part = seen.filter(l => l.confidence >= 55 || this.pending.some(x => similarity(x, l)));
+    let part = seen.filter((l) => l.confidence >= 55 || this.pending.some((x) => similarity(x, l)));
     this.pending = seen;
     if (!part.length) return 'pending';
     const all = this.sections.slice();
     let slot = all.length;
-    const packed = part.map(l => l.key).join('');
-    const signature = ls =>
+    const packed = part.map((l) => l.key).join('');
+    const signature = (ls) =>
       ls
-        .map(l => l.numbers)
+        .map((l) => l.numbers)
         .filter(Boolean)
         .join('|');
     for (const block of all) {
       // Fast path for repeated still frames and differently wrapped text.
       for (let i = 0; i < block.length; i++) {
-        if (block[i].key === part[0].key && part.every((l, n) => l.source === block[i + n]?.source))
+        if (block[i].key === part[0].key && part.every((l, n) => l.source === block[i + n]?.source)) {
+          part.forEach((line, n) => {
+            block[i + n] = better(block[i + n], line);
+          });
           return 'seen';
+        }
         if (packed.length < 10 || !packed.startsWith(block[i].key)) continue;
         let j = i,
           segment = '';
@@ -329,7 +374,7 @@ export class ScanDocument {
         part.length === 1 &&
         packed.length >= 10 &&
         block.some(
-          l =>
+          (l) =>
             l.key.length > packed.length &&
             l.key.includes(packed) &&
             l.numbers === part[0].numbers &&
@@ -360,8 +405,10 @@ export class ScanDocument {
           (block.length === this.sections[i].length &&
             block.every((l, j) => l.source === this.sections[i][j].source))
       )
-    )
+    ) {
+      this.sections = all;
       return 'seen';
+    }
     const isolated = this.sections.length && all.length > this.sections.length;
     this.sections = all;
     this.revision++;

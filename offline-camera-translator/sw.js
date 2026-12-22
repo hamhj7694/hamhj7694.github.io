@@ -1,7 +1,7 @@
-const CACHE = 'offline-camera-translator-v8-document';
+const CACHE = 'offline-camera-translator-v9-private-ocr';
 const MODELS = 'offline-camera-translator-models-v1';
 const APP_SHELL = [
-  './', './index.html', './styles.css', './startup.js', './app.js', './engines.js', './vision.js', './document.js', './exports.js',
+  './', './index.html', './styles.css', './startup.js', './app.js', './engines.js', './asset-worker.js', './ocr-worker.js', './assets.js', './vision.js', './document.js', './correction.js', './exports.js',
   './manifest.webmanifest', './icons/icon.svg',
   './vendor/tesseract/tesseract.esm.min.js', './vendor/tesseract/worker.min.js',
   './vendor/tesseract/core/tesseract-core-lstm.wasm.js',
@@ -48,7 +48,7 @@ self.addEventListener('activate', event => {
   })());
 });
 
-// OCR language packs use Tesseract's own IndexedDB. Model assets are cached
+// The verified OCR packs and model assets are cached
 // in engines.js even before a service worker takes control on the first load.
 const paths = new Set(APP_SHELL.map(path => new URL(path, self.location.href).pathname));
 self.addEventListener('fetch', event => {

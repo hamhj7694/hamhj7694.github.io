@@ -110,7 +110,7 @@ async function copy(text) {
   }
 }
 
-export function installExports({ fileStamp, downloadBlob }, read) {
+export function installExports({ fileStamp, downloadBlob, saveHistory }, read) {
   const $ = id => document.getElementById(id);
   const dialog = $('exportCard'),
     options = $('pageOptions'),
@@ -135,7 +135,7 @@ export function installExports({ fileStamp, downloadBlob }, read) {
       try {
         await fn(read());
       } catch (e) {
-        note(e.name === 'AbortError' ? '공유를 취소했어요.' : '처리 실패 · ' + e.message);
+        note('처리 실패 · ' + e.message);
       } finally {
         $(id).disabled = false;
       }
@@ -150,7 +150,8 @@ export function installExports({ fileStamp, downloadBlob }, read) {
     note('원문 전체를 복사했어요.');
   });
   action('downloadTxtButton', data => {
-    const content = '[번역문]\n' + data.translation + '\n\n[원문]\n' + data.original + '\n';
+    const content = '[번역문]\n' + data.translation + '\n\n[원문]\n' + data.original + '\n' +
+      (data.changes.length ? '\n[교정 내역]\n' + data.changes.join('\n') + '\n' : '');
     downloadBlob(
       new Blob([content], { type: 'text/plain;charset=utf-8' }),
       'translation-' + data.direction + '-' + fileStamp() + '.txt'
@@ -179,24 +180,8 @@ export function installExports({ fileStamp, downloadBlob }, read) {
   action('savePage', () => save(select.selectedIndex));
   action('downloadPngButton', data => prepare(data, false));
   action('downloadOriginalPngButton', data => prepare(data, true));
-  action('shareButton', async data => {
-    if (navigator.share) {
-      const payload = { title: '번역 결과', text: data.translation };
-      // Retain image sharing for short documents and send the whole long text
-      // when an image would only cover the first page.
-      if (navigator.canShare && data.translation.length < 1800) {
-        const short = await plan(data, false);
-        if (short.pages.length === 1) {
-          const files = [
-            new File([await renderPage(short, 0)], 'translation-' + fileStamp() + '.png', { type: 'image/png' })
-          ];
-          if (navigator.canShare({ files })) payload.files = files;
-        }
-      }
-      await navigator.share(payload);
-    } else {
-      await copy(data.translation);
-      note('공유할 번역문 전체를 복사했어요.');
-    }
+  action('saveHistoryButton', async () => {
+    await saveHistory();
+    note('이 기기의 번역 기록에 저장했어요.');
   });
 }

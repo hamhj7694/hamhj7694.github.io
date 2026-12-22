@@ -1,3 +1,4 @@
+import { assets, urlsFor, verified } from './assets.js';
 // Models are public, fixed assets. Only GETs for those assets leave the device.
 const MODEL_CACHE = 'offline-camera-translator-models-v1';
 const WASM = '@browsermt/bergamot-translator@0.4.9/worker/bergamot-translator-worker.wasm';
@@ -21,19 +22,22 @@ const PACKS = {
     }
   }
 };
-const CDNS = ['https://unpkg.com/', 'https://cdn.jsdelivr.net/npm/'];
-
 export function bounded(promise, ms, stage, signal) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(reject, new Error(`${stage} 시간 초과 (${ms / 1000}초)`)), ms);
-    function abort() { finish(reject, signal.reason); }
+    function abort() {
+      finish(reject, signal.reason);
+    }
     function finish(done, value) {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       done(value);
     }
     signal?.addEventListener('abort', abort, { once: true });
-    Promise.resolve(promise).then(v => finish(resolve, v), e => finish(reject, e));
+    Promise.resolve(promise).then(
+      (v) => finish(resolve, v),
+      (e) => finish(reject, e)
+    );
     if (signal?.aborted) abort();
   });
 }
@@ -42,97 +46,143 @@ export function errorText(err) {
   return [err?.name !== 'Error' && err?.name, err?.message || String(err)].filter(Boolean).join(' · ');
 }
 
-async function fetchAsset(url, size, signal, progress) {
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  signal.addEventListener('abort', cancel, { once: true });
-  let timer;
-  const reset = () => {
-    clearTimeout(timer);
-    timer = setTimeout(cancel, 20000);
-  };
-  try {
-    signal.throwIfAborted();
-    reset();
-    const response = await fetch(url, { signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    const bytes = new Uint8Array(size);
-    const reader = response.body.getReader();
-    let offset = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+// The page has connect-src 'self'. A short-lived installer gets integer IDs
+// only, and is never passed a frame, sentence, translated text or filename.
+function download(index, mirror, ctx, progress) {
+  ctx.signal.throwIfAborted();
+  if (!ctx.install) throw new Error('기기에 모델이 없어요. 오프라인 준비를 눌러 주세요.');
+  const worker = new Worker(new URL('./asset-worker.js', import.meta.url), { type: 'module' });
+  return new Promise((resolve, reject) => {
+    let timer;
+    const finish = (fn, value) => {
+      clearTimeout(timer);
+      ctx.signal.removeEventListener('abort', abort);
+      worker.terminate();
+      fn(value);
+    };
+    const abort = () => finish(reject, ctx.signal.reason);
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(reject, new Error('20초간 다운로드 응답 없음')), 20000);
+    };
+    ctx.signal.addEventListener('abort', abort, { once: true });
+    worker.onerror = (e) => finish(reject, new Error(e.message || '모델 다운로드 모듈 오류'));
+    worker.onmessage = ({ data }) => {
+      if (data.error) return finish(reject, new Error(data.error));
+      if (data.bytes) return finish(resolve, data.bytes);
       reset();
-      if (offset + value.length > size) throw new Error('잘못된 파일 크기');
-      bytes.set(value, offset);
-      offset += value.length;
-      progress(offset);
-    }
-    if (size !== offset) throw new Error(`불완전한 파일 (${offset}/${size})`);
-    return bytes;
-  } catch (e) {
-    signal.throwIfAborted();
-    if (controller.signal.aborted) throw new Error('20초간 다운로드 응답 없음');
-    throw e;
+      progress(data.progress);
+    };
+    reset();
+    worker.postMessage([index, mirror]);
+  });
+}
+
+async function oldOcr(lang) {
+  // Read the Tesseract cache used by existing installations without creating
+  // new cross-app databases or retaining any recognized text.
+  if (
+    !globalThis.indexedDB ||
+    !indexedDB.databases ||
+    !(await indexedDB.databases()).some((db) => db.name === 'keyval-store')
+  )
+    return;
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('keyval-store');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onupgradeneeded = () => request.transaction.abort();
+  });
+  try {
+    if (!db.objectStoreNames.contains('keyval')) return;
+    return await new Promise((resolve, reject) => {
+      const get = db
+        .transaction('keyval')
+        .objectStore('keyval')
+        .get('./' + lang + '.traineddata');
+      get.onsuccess = () => resolve(get.result);
+      get.onerror = () => reject(get.error);
+    });
   } finally {
-    clearTimeout(timer);
-    signal.removeEventListener('abort', cancel);
-    cancel();
+    db.close();
   }
 }
 
 async function asset(path, size, ctx, progress) {
   const { cache, signal, log } = ctx;
-  const key = CDNS[0] + path;
+  const index = assets.findIndex((item) => item.path === path);
+  if (index < 0 || assets[index].size !== size) throw new Error('알 수 없는 모델 파일');
+  const urls = urlsFor(index),
+    key = urls[0];
   if (cache) {
     try {
-      const stored = await bounded(cache.match(key).then(r => r?.arrayBuffer()), 8000, '모델 읽기', signal);
-      if (stored?.byteLength === size) {
+      const stored = await bounded(
+        cache.match(key).then((r) => r?.arrayBuffer()),
+        8000,
+        '모델 읽기',
+        signal
+      );
+      if (stored && (await verified(index, stored))) {
         progress(size);
         return new Uint8Array(stored);
       }
-    } catch (e) { signal.throwIfAborted(); log(errorText(e)); }
-  }
-  const errors = [];
-  for (const host of ctx.hosts) {
-    let bytes;
-    try {
-      bytes = await fetchAsset(host + path, size, signal, progress);
     } catch (e) {
       signal.throwIfAborted();
-      const msg = new URL(host).host + ' ' + errorText(e);
+      log('모델 읽기 실패 · ' + errorText(e));
+    }
+  }
+  let bytes;
+  if (path.startsWith('./')) {
+    const legacy = await bounded(oldOcr(path.slice(2, 5)), 3000, '기존 언어팩', signal).catch(() => null);
+    if (legacy && (await verified(index, legacy))) bytes = new Uint8Array(legacy);
+  }
+  const errors = [];
+  if (!bytes && !ctx.install) throw new Error('저장한 모델이 없어요. 해당 언어의 오프라인 준비가 필요해요.');
+  for (const mirror of ctx.mirrors) {
+    if (bytes) break;
+    try {
+      bytes = await download(index, mirror, ctx, progress);
+      ctx.mirrors = [mirror, 1 - mirror];
+    } catch (e) {
+      signal.throwIfAborted();
+      const msg = new URL(urls[mirror]).host + ' ' + errorText(e);
       log(path.split('/').pop() + ' · ' + msg);
       errors.push(msg);
-      continue;
     }
-    // Use the working mirror first for the remaining parts. Key the cache by
-    // package version and part, regardless of which mirror answered.
-    ctx.hosts = [host, ...ctx.hosts.filter(h => h !== host)];
-    if (cache) {
-      try { await bounded(cache.put(key, new Response(bytes)), 15000, '모델 저장', signal); }
-      catch (e) { signal.throwIfAborted(); ctx.persisted = false; log('모델 저장 실패 · ' + errorText(e)); }
-    }
-    return bytes;
   }
-  throw new Error(`${path.split('/').pop()} 다운로드 실패 · ${errors.join(' / ')}`);
+  if (!bytes) throw new Error(path.split('/').pop() + ' 다운로드 실패 · ' + errors.join(' / '));
+  signal.throwIfAborted();
+  if (cache) {
+    try {
+      await bounded(cache.put(key, new Response(bytes)), 15000, '모델 저장', signal);
+    } catch (e) {
+      signal.throwIfAborted();
+      ctx.persisted = false;
+      log('모델 저장 실패 · ' + errorText(e));
+    }
+  }
+  return bytes;
 }
 
 async function modelBuffers(dir, ctx) {
   const pack = PACKS[dir];
-  const total = Object.values(pack.files).flat().reduce((a, b) => a + b);
-  let loaded = 0, last = -1;
+  const total = Object.values(pack.files)
+    .flat()
+    .reduce((a, b) => a + b);
+  let loaded = 0,
+    last = -1;
   const buffers = [];
   for (const [name, sizes] of Object.entries(pack.files)) {
     const output = new Uint8Array(sizes.reduce((a, b) => a + b));
     let offset = 0;
     for (const [i, size] of sizes.entries()) {
       const part = name + (sizes.length > 1 ? '.' + (i + 1) : '');
-      const bytes = await asset(`@langle/mt-${dir}@${pack.version}/${part}`, size, ctx, n => {
+      const bytes = await asset(`@langle/mt-${dir}@${pack.version}/${part}`, size, ctx, (n) => {
         const ratio = (loaded + n) / total;
         const pct = Math.floor(ratio * 100);
         if (pct === last) return;
         last = pct;
-        ctx.report(`번역 모델 준비 중 · ${pct}% (${Math.round(total / 1e6)} MB)`, .25 + .65 * ratio);
+        ctx.report(`번역 모델 준비 중 · ${pct}% (${Math.round(total / 1e6)} MB)`, 0.25 + 0.65 * ratio);
       });
       output.set(bytes, offset);
       offset += size;
@@ -148,14 +198,15 @@ async function modelBuffers(dir, ctx) {
 function connectWorker() {
   const worker = new Worker(new URL('./vendor/bergamot/worker/translator-worker.js', import.meta.url));
   const pending = new Map();
-  let serial = 0, failure;
+  let serial = 0,
+    failure;
   function close(error = new Error('번역 엔진 종료')) {
     failure = error;
     worker.terminate();
     for (const { reject } of pending.values()) reject(error);
     pending.clear();
   }
-  worker.onerror = e => close(new Error(e.message || '번역 워커 실행 실패'));
+  worker.onerror = (e) => close(new Error(e.message || '번역 워커 실행 실패'));
   worker.onmessageerror = () => close(new Error('번역 워커 응답 오류'));
   worker.onmessage = ({ data: { id, result, error } }) => {
     const job = pending.get(id);
@@ -179,55 +230,74 @@ function connectWorker() {
 
 async function startBergamot(dir, ctx) {
   const { report, signal, log } = ctx;
-  ctx.hosts = CDNS;
-  try { ctx.cache = await bounded(caches.open(MODEL_CACHE), 6000, '저장 공간 열기', signal); }
-  catch (e) { signal.throwIfAborted(); log('모델 캐시 사용 불가 · ' + errorText(e)); }
+  ctx.mirrors = [0, 1];
+  try {
+    ctx.cache = await bounded(caches.open(MODEL_CACHE), 6000, '저장 공간 열기', signal);
+  } catch (e) {
+    signal.throwIfAborted();
+    log('모델 캐시 사용 불가 · ' + errorText(e));
+  }
   ctx.persisted = Boolean(ctx.cache);
-  report('번역 엔진 준비 중…', .18);
-  const wasm = await asset(WASM, 5174294, ctx, n => report('번역 엔진 준비 중…', .18 + .07 * n / 5174294));
+  report('번역 엔진 준비 중…', 0.18);
+  const wasm = await asset(WASM, 5174294, ctx, (n) => report('번역 엔진 준비 중…', 0.18 + (0.07 * n) / 5174294));
   signal.throwIfAborted();
   const { call, close } = connectWorker();
   try {
     await call('initialize', [{ wasmBinary: wasm.buffer }], signal, [wasm.buffer]);
-    report('번역 모델 준비 중…', .25);
+    report('번역 모델 준비 중…', 0.25);
     const buffers = await modelBuffers(dir, ctx);
     const [model, shortlist, ...vocabs] = buffers;
     const [from, to] = dir.split('-');
     const pair = { from, to };
-    report('번역 모델 여는 중…', .91);
+    report('번역 모델 여는 중…', 0.91);
     await call('loadTranslationModel', [pair, { model, shortlist, vocabs }], signal, buffers);
     return {
-      name: 'Bergamot 오프라인 번역', close, persisted: ctx.persisted,
+      name: 'Bergamot 오프라인 번역',
+      close,
+      persisted: ctx.persisted,
       async run(lines, signal) {
-        const texts = lines.map(text => ({ text, html: false, qualityScores: false }));
+        const texts = lines.map((text) => ({ text, html: false, qualityScores: false }));
         const answers = await call('translate', [{ models: [pair], texts }], signal);
-        return answers.map(answer => answer.target.text.trim());
+        return answers.map((answer) => answer.target.text.trim());
       }
     };
-  } catch (e) { close(); throw e; }
+  } catch (e) {
+    close();
+    throw e;
+  }
 }
 
 async function startChrome(dir, { report, signal, log }) {
   if (!globalThis.Translator) return null;
   const [sourceLanguage, targetLanguage] = dir.split('-');
   const pair = { sourceLanguage, targetLanguage };
-  const state = await bounded(Translator.availability(pair), 5000, 'Chrome 번역 확인', signal);
+  const state = await bounded(Translator.availability(pair), 650, 'Chrome 번역 확인', signal);
   log('Chrome Translator · ' + state);
-  if (state === 'unavailable' || (state !== 'available' && !navigator.userActivation?.isActive)) return null;
+  if (state !== 'available') return null;
   const controller = new AbortController();
   try {
-    const api = await bounded(Translator.create({
-      ...pair,
-      signal: controller.signal,
-      monitor(m) {
-        m.addEventListener('downloadprogress', ({ loaded }) => {
-          if (!controller.signal.aborted) report(`Chrome 번역 모델 준비 중 · ${Math.round(loaded * 100)}%`, .2 + loaded * .7);
-        });
-      }
-    }), 60000, 'Chrome 번역 준비', signal);
+    const api = await bounded(
+      Translator.create({
+        ...pair,
+        signal: controller.signal,
+        monitor(m) {
+          m.addEventListener('downloadprogress', ({ loaded }) => {
+            if (!controller.signal.aborted)
+              report(`Chrome 번역 모델 준비 중 · ${Math.round(loaded * 100)}%`, 0.2 + loaded * 0.7);
+          });
+        }
+      }),
+      60000,
+      'Chrome 번역 준비',
+      signal
+    );
     return {
-      name: 'Chrome 온디바이스 번역', persisted: true,
-      close() { controller.abort(); api.destroy(); },
+      name: 'Chrome 온디바이스 번역',
+      persisted: true,
+      close() {
+        controller.abort();
+        api.destroy();
+      },
       async run(lines, signal) {
         const out = [];
         for (const line of lines) {
@@ -237,7 +307,10 @@ async function startChrome(dir, { report, signal, log }) {
         return out;
       }
     };
-  } catch (e) { controller.abort(); throw e; }
+  } catch (e) {
+    controller.abort();
+    throw e;
+  }
 }
 
 export class LocalEngine {
@@ -255,58 +328,72 @@ export class LocalEngine {
     this.cache.clear();
   }
 
-  async prepareOcr({ signal, report }) {
+  async prepareOcr({ signal, report, install = false }) {
     if (this.ocr) return;
     const lang = this.lang;
     const base = new URL('./vendor/tesseract/', import.meta.url).href;
-    const paths = [
-      'https://cdn.jsdelivr.net/gh/naptha/tessdata@gh-pages/4.0.0_best_int',
-      `https://unpkg.com/@tesseract.js-data/${lang}@1.0.0/4.0.0_best_int`
-    ];
-    const { default: Tesseract } = await bounded(import('./vendor/tesseract/tesseract.esm.min.js'), 20000, 'OCR 모듈', signal);
-    const errors = [];
-    for (const langPath of paths) {
+    const options = { signal, log: this.log, mirrors: [0, 1], install };
+    try {
+      options.cache = await bounded(caches.open(MODEL_CACHE), 5000, 'OCR 저장 공간', signal);
+    } catch (e) {
       signal.throwIfAborted();
-      const prefix = errors.length ? 'OCR 대체 경로' : '글자 인식 준비 중';
-      report(prefix + '…', .04);
-      // In this Tesseract build a rejected loadLanguage/initialize job can
-      // leave createWorker pending. Listen to errorHandler independently.
-      let rejectWorker;
-      const failed = new Promise((_, reject) => { rejectWorker = reject; });
-      let active = true;
-      const starting = Tesseract.createWorker(lang, 1, {
-        workerPath: base + 'worker.min.js', corePath: base + 'core', langPath,
-        workerBlobURL: false,
-        errorHandler: err => rejectWorker(new Error(errorText(err))),
-        logger: ({ status, progress }) => {
-          if (!active) return;
-          if (status === 'loading language traineddata') report(prefix + ' · 언어팩', .08 + (progress || 0) * .05);
-          if (status === 'initializing api') report(prefix + ' · 엔진', .14);
-        }
-      });
-      try {
-        this.ocr = await bounded(Promise.race([starting, failed]), 35000, 'OCR 초기화', signal);
-        this.log('OCR 준비 완료 · ' + lang);
-        return;
-      } catch (e) {
-        starting.then(w => w.terminate(), () => {});
-        signal.throwIfAborted();
-        errors.push(errorText(e));
-        this.log('OCR ' + new URL(langPath).host + ' · ' + errorText(e));
-      } finally { active = false; }
     }
-    throw new Error('OCR 초기화 실패 · ' + errors.join(' / '));
+    options.persisted = !!options.cache;
+    const path = './' + lang + '.traineddata';
+    const size = assets.find((a) => a.path === path).size;
+    report('글자 인식 준비 중…', 0.04);
+    const [bytes, { default: Tesseract }] = await Promise.all([
+      asset(path, size, options, (n) => report('글자 인식 준비 중 · 언어팩', 0.05 + (0.08 * n) / size)),
+      bounded(import('./vendor/tesseract/tesseract.esm.min.js'), 20000, 'OCR 모듈', signal)
+    ]);
+    signal.throwIfAborted();
+    this.ocrPersisted = options.persisted;
+    let rejectWorker;
+    const failed = new Promise((_, reject) => {
+      rejectWorker = reject;
+    });
+    const starting = Tesseract.createWorker([{ code: lang, data: bytes }], 1, {
+      workerPath: new URL('./ocr-worker.js', import.meta.url).href,
+      corePath: base + 'core',
+      langPath: base,
+      cacheMethod: 'none',
+      workerBlobURL: false,
+      errorHandler: (err) => rejectWorker(new Error(errorText(err)))
+    });
+    try {
+      this.ocr = await bounded(Promise.race([starting, failed]), 30000, 'OCR 초기화', signal);
+      this.log('OCR 준비 완료 · ' + lang);
+    } catch (e) {
+      starting.then(
+        (w) => w.terminate(),
+        () => {}
+      );
+      throw e;
+    }
   }
 
   async recognize(canvas, psm, signal) {
     const worker = this.ocr;
     try {
-      const result = await bounded(worker.recognize(canvas, {
-        tessedit_pageseg_mode: String(psm), user_defined_dpi: '300'
-      }, { text: true, blocks: true }), 25000, '글자 인식', signal);
+      const result = await bounded(
+        worker.recognize(
+          canvas,
+          {
+            tessedit_pageseg_mode: String(psm),
+            user_defined_dpi: '300'
+          },
+          { text: true, blocks: true }
+        ),
+        25000,
+        '글자 인식',
+        signal
+      );
       return result.data;
     } catch (e) {
-      if (this.ocr === worker) { this.ocr = null; worker?.terminate(); }
+      if (this.ocr === worker) {
+        this.ocr = null;
+        worker?.terminate();
+      }
       throw e;
     }
   }
@@ -314,10 +401,14 @@ export class LocalEngine {
   async prepareTranslation(ctx, fallback = false) {
     if (this.translator) return;
     const { signal, report } = ctx;
-    const options = { signal, report, log: this.log };
+    const options = { signal, report, log: this.log, install: !fallback && ctx.install === true };
     const probe = this.lang === 'eng' ? 'Hello' : '안녕하세요';
-    report('번역 엔진 확인 중…', .16);
-    if (!fallback) {
+    report('번역 엔진 확인 중…', 0.16);
+    let cachedLocal = false;
+    try {
+      cachedLocal = localStorage.getItem('camera-ready-' + this.direction) === PACKS[this.direction].version;
+    } catch {}
+    if (!fallback && !cachedLocal) {
       let native;
       try {
         native = await startChrome(this.direction, options);
@@ -335,28 +426,36 @@ export class LocalEngine {
     }
     const local = await startBergamot(this.direction, options);
     try {
-      report('번역 동작 확인 중…', .95);
+      report('번역 동작 확인 중…', 0.95);
       if (!(await local.run([probe], signal))[0]) throw new Error('번역 모델이 빈 결과를 반환했어요.');
       this.translator = local;
+      if (local.persisted) {
+        try {
+          localStorage.setItem('camera-ready-' + this.direction, PACKS[this.direction].version);
+        } catch {}
+      }
       this.log(local.name + ' 준비 완료');
-    } catch (e) { local.close(); throw e; }
+    } catch (e) {
+      local.close();
+      throw e;
+    }
   }
 
   async translate(lines, ctx) {
     const { signal } = ctx;
-    const missing = [...new Set(lines)].filter(text => !this.cache.has(text));
-    const answers = new Map(lines.map(text => [text, this.cache.get(text)]));
-    const jobs = missing.flatMap(line => (line.match(/[\s\S]{1,800}/gu) || []).map(text => ({ line, text })));
+    const missing = [...new Set(lines)].filter((text) => !this.cache.has(text));
+    const answers = new Map(lines.map((text) => [text, this.cache.get(text)]));
+    const jobs = missing.flatMap((line) => (line.match(/[\s\S]{1,800}/gu) || []).map((text) => ({ line, text })));
     for (let i = 0; i < jobs.length; i += 4) {
       const batch = jobs.slice(i, i + 4);
-      const inputs = batch.map(job => job.text);
+      const inputs = batch.map((job) => job.text);
       let result;
       for (;;) {
         signal.throwIfAborted();
         const translator = this.translator;
         try {
           result = await translator.run(inputs, signal);
-          if (result.length !== inputs.length || result.some(t => !t)) throw new Error('빈 번역 결과');
+          if (result.length !== inputs.length || result.some((t) => !t)) throw new Error('빈 번역 결과');
           break;
         } catch (e) {
           signal.throwIfAborted();
@@ -374,6 +473,6 @@ export class LocalEngine {
       this.cache.set(line, answers.get(line));
       if (this.cache.size > 250) this.cache.delete(this.cache.keys().next().value);
     }
-    return lines.map(line => answers.get(line));
+    return lines.map((line) => answers.get(line));
   }
 }

@@ -1,10 +1,10 @@
 import { LocalEngine, bounded, errorText } from './engines.js';
-import { canvasToBlob, imageToCanvas, visibleVideoCanvas, videoCrop, scanLive, scanPhoto } from './vision.js';
+import { canvasToBlob, imageToCanvas, visibleVideoCanvas, videoCrop, frameChanged, scanLive, scanPhoto } from './vision.js';
 
 import { ScanDocument, photoUnits } from './document.js';
 import { installExports, wrapText } from './exports.js';
 
-const VERSION = 'v8-document';
+const VERSION = 'v9-private-ocr';
 const documents = new Map();
 let readingDoc = null, parallel = false, typeSize = 16;
 try { typeSize = Number(localStorage.getItem('camera-reader-font')) || 16; } catch {}
@@ -49,6 +49,7 @@ function showDiagnostics() {
     'OCR 입력  ' + stats.input,
     '번역  ' + (engine.translator?.name || '준비 전'),
     '앱 캐시  ' + stats.sw,
+    '교정  ' + currentPairs.filter(p => p.correction).length + '건 · 확인 필요 ' + currentPairs.filter(p => p.review).length + '건',
     '누적  ' + (readingDoc ? readingDoc.pairs.length + '문장 · ' + readingDoc.scan.sections.length + '구간' : '—'),
     '', '최근 OCR 원문 (필터 전)', stats.raw || '인식한 글자 없음',
     '', '번역 대상', stats.recognized || '없음', '', '최근 단계 및 오류', ...logs
@@ -85,7 +86,7 @@ function beginJob(kind = 'idle') {
       if (signal.aborted) return;
       stats.input = `${canvas.width}×${canvas.height} · ${ms} ms · ${lines.length}줄 통과`;
       const raw = data.text?.trim();
-      if (raw || !stats.raw) stats.raw = (raw || '').slice(0, 450);
+      if (activeJob.kind === 'camera' || !stats.raw) stats.raw = (raw || '').slice(0, 450);
       showDiagnostics();
     }
   };
@@ -181,7 +182,7 @@ function clearResults() {
   currentEngine = '';
   setCurrentFromItems([]);
   els.resultCard.hidden = true;
-  stats.raw = stats.recognized = '';
+  stats.raw = stats.recognized = $('diagnosisText').textContent = '';
 }
 function stopCamera() {
   beginJob();
@@ -195,9 +196,9 @@ async function prepare(ctx) {
   // Let an interrupted recognition release its old worker before reusing it.
   await Promise.resolve();
   ctx.signal.throwIfAborted();
-  await engine.prepareOcr(ctx);
+  await engine.prepareOcr({ ...ctx, install: !ctx.cacheOnly });
   ctx.signal.throwIfAborted();
-  await engine.prepareTranslation(ctx);
+  await engine.prepareTranslation({ ...ctx, install: !ctx.cacheOnly });
   ctx.signal.throwIfAborted();
 }
 
@@ -237,8 +238,9 @@ function recordVideoSize() {
   stats.video = els.video.videoWidth + '×' + els.video.videoHeight;
   stats.crop = Math.round(crop.width) + '×' + Math.round(crop.height);
 }
-async function startCamera() {
+async function startCamera(cacheOnly = false) {
   const ctx = beginJob('camera');
+  ctx.cacheOnly = cacheOnly === true;
   clearPhoto();
   clearResults();
   waiting();
@@ -293,6 +295,7 @@ function makePairs(original, translated) {
 
 $('overlayToggle').onclick = () => {
   els.overlayLayer.hidden = !els.overlayLayer.hidden;
+  $('sourceMasks').hidden = els.overlayLayer.hidden;
   $('overlayToggle').setAttribute('aria-pressed', String(!els.overlayLayer.hidden));
   $('overlayToggle').textContent = els.overlayLayer.hidden ? '번역 보기' : '원본 보기';
   if (!els.overlayLayer.hidden && imageSize) renderOverlay(liveItems, imageSize.width, imageSize.height);
@@ -300,12 +303,13 @@ $('overlayToggle').onclick = () => {
 };
 
 function clearOverlay() {
-  els.overlayLayer.hidden = false;
+  $('sourceMasks').hidden = els.overlayLayer.hidden = false;
   $('overlayToggle').hidden = true;
   $('overlayToggle').textContent = '원본 보기';
   $('overlayToggle').setAttribute('aria-pressed', 'true');
   liveItems = [];
   selectedIndex = -1;
+  $('sourceMasks').replaceChildren();
   els.overlayLayer.replaceChildren();
 }
 
@@ -326,6 +330,9 @@ function fitPoint(x, y, sourceWidth, sourceHeight, fit = 'cover') {
 function renderOverlay(items, sourceWidth, sourceHeight) {
   liveItems = items;
   imageSize = { width: sourceWidth, height: sourceHeight };
+  // Labels may need more room than the printed line. Mask each source box
+  // independently so neighbouring text cannot show through the new gaps.
+  const masks = document.createDocumentFragment();
   els.overlayLayer.replaceChildren(...items.map((item, index) => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -336,6 +343,12 @@ function renderOverlay(items, sourceWidth, sourceHeight) {
       const point = fitPoint(item.bbox.x0, item.bbox.y0, sourceWidth, sourceHeight, previewMode ? 'contain' : 'cover');
       const boxWidth = Math.max(7, (item.bbox.x1 - item.bbox.x0) * point.width);
       const boxHeight = (item.bbox.y1 - item.bbox.y0) * point.height;
+      const mask = document.createElement('span');
+      mask.style.left = 'calc(' + point.left + '% - 2px)';
+      mask.style.top = 'calc(' + point.top + '% - 1px)';
+      mask.style.width = 'calc(' + (item.bbox.x1 - item.bbox.x0) * point.width + '% + 4px)';
+      mask.style.height = 'calc(' + boxHeight + '% + 3px)';
+      masks.append(mask);
       const left = Math.max(1, Math.min(80, point.left));
       button.style.left = left + '%';
       button.style.top = Math.max(1, Math.min(95, point.top)) + '%';
@@ -352,6 +365,7 @@ function renderOverlay(items, sourceWidth, sourceHeight) {
     button.addEventListener('click', () => selectPair(index, true));
     return button;
   }));
+  $('sourceMasks').replaceChildren(masks);
   // Short lines on a phone can be closer together than the minimum readable
   // label height. Keep the OCR order and separate intersecting labels.
   const boxes = [...els.overlayLayer.children].map(button => ({
@@ -433,7 +447,22 @@ function renderResult() {
   const info =
     (doc ? count + '문장' : count + '개 항목') + ' · ' + currentTranslation.length.toLocaleString('ko-KR') + '자';
   $('readingMeta').textContent =
-    info + (sections > 1 ? ' · 연결이 불확실한 구간은 점선으로 구분했어요.' : ' · 문장을 누르면 원문이 보여요.');
+    info + (sections > 1 ? ' · 점선은 별도 구간이에요.' : ' · 문장을 누르면 원문이 보여요.');
+  const corrected = currentPairs.filter(p => p.correction).length;
+  const uncertain = currentPairs.filter(p => p.review).length;
+  $('nextReview').hidden = !corrected && !uncertain;
+  $('nextReview').textContent = [corrected && '교정 ' + corrected, uncertain && '확인 필요 ' + uncertain]
+    .filter(Boolean).join(' · ');
+  $('nextReview').setAttribute('aria-label', $('nextReview').textContent + ' · 다음 문장 확인');
+  $('nextReview').onclick = () => {
+    for (let n = 1; n <= count; n++) {
+      const i = (selectedIndex + n) % count;
+      if (!currentPairs[i].review && !currentPairs[i].correction) continue;
+      selectPair(i, true);
+      $('pair-' + i).querySelector('.pair-target').scrollIntoView({ block: 'center' });
+      return;
+    }
+  };
   els.resultCard.classList.toggle('photo', previewMode);
   els.engineLabel.textContent = currentEngine;
   els.originalEditor.value = currentPairs.map(x => x.source).join('\n');
@@ -451,6 +480,8 @@ function renderResult() {
     const span = document.createElement('span');
     span.id = 'pair-' + index;
     span.className = 'pair' + (index === selectedIndex ? ' selected' : '');
+    if (pair.review) span.classList.add('review');
+    if (pair.correction) span.classList.add('corrected');
     for (const type of ['target', 'source']) {
       // Inline elements wrap in normal prose, even across screen-width lines.
       const part = document.createElement('span');
@@ -459,15 +490,44 @@ function renderResult() {
       part.className = 'pair-' + type;
       part.textContent = pair[type];
       if (type === 'target') part.setAttribute('aria-expanded', String(parallel || index === selectedIndex));
+      if (type === 'source' && pair.correction) {
+        const before = document.createElement('small');
+        before.className = 'before';
+        before.textContent = '처음 인식  ' + pair.original;
+        const tag = document.createElement('b');
+        tag.className = 'method';
+        tag.textContent = pair.correction;
+        part.prepend(before, tag);
+      }
+      if (type === 'source' && pair.review) {
+        const hint = document.createElement('small');
+        hint.className = 'check-note';
+        hint.textContent = pair.review;
+        part.append(hint);
+      }
       span.append(part);
     }
+    const edit = document.createElement('button');
+    edit.className = 'edit-one';
+    edit.type = 'button';
+    edit.textContent = '이 문장 수정';
+    edit.onclick = e => {
+      e.stopPropagation();
+      const editor = els.originalEditor;
+      editor.closest('details').open = true;
+      const start = editor.value.split('\n').slice(0, index).reduce((n, l) => n + l.length + 1, 0);
+      editor.focus();
+      editor.setSelectionRange(start, start + (editor.value.split('\n')[index]?.length || 0));
+      editor.scrollIntoView({ block: 'center' });
+    };
+    span.append(edit);
     paragraph.append(span);
   });
   els.pairsResult.replaceChildren(fragment);
 }
 function chooseSentence(e) {
   const pair = e.target.closest('.pair');
-  if (!pair) return;
+  if (!pair || e.target.closest('button')) return;
   if (e.type === 'keydown') {
     if (!['Enter', ' '].includes(e.key)) return;
     e.preventDefault();
@@ -510,17 +570,24 @@ function closeReader() {
   els.resultCard.hidden = true;
   scheduleLiveScan(200);
 }
-$('newDocument').onclick = async () => {
+$('newDocument').onclick = () => $('newDocDialog').showModal();
+$('cancelNew').onclick = () => $('newDocDialog').close();
+$('discardNew').onclick = () => newDocument(false);
+$('saveNew').onclick = () => newDocument(true);
+async function newDocument(save) {
   const previous = readingDoc;
   if (!previous) return;
+  $('newDocDialog').close();
   $('newDocument').disabled = true;
   try {
-    await saveHistory();
+    if (save) await saveHistory();
     if (previous !== readingDoc) return;
     documents.delete(direction);
     stopCamera();
+    engine.cache.clear();
+    $('diagnosisText').textContent = els.textInput.value = '';
     mode = 'live';
-    idle('새 문서 준비', '이전 번역본은 기록에 저장했어요. 새 원문을 비춘 뒤 시작하세요.', startCamera);
+    idle('새 문서 준비', '새 원문을 비춘 뒤 시작하세요.', startCamera);
     els.placeholderCameraButton.textContent = '스캔 시작';
   } catch (e) {
     log('기록 저장 오류 · ' + errorText(e));
@@ -528,7 +595,7 @@ $('newDocument').onclick = async () => {
   } finally {
     $('newDocument').disabled = false;
   }
-};
+}
 function setCurrentFromItems(items) {
   currentPairs = items;
   const textFor = key =>
@@ -539,11 +606,15 @@ function setCurrentFromItems(items) {
   currentTranslation = textFor('target');
   syncResultButton();
 }
+function manualEdit(item, source) {
+  if (item.source === source) return item;
+  return { ...item, source, original: item.original || item.source, correction: '직접 수정', review: '' };
+}
 function correctedUnits(doc, raw) {
   return raw.flatMap(u => {
     const edit = doc.edits.get(u.id);
     if (!edit) return [u];
-    return edit.map((source, i) => ({ ...u, source, section: !i && u.section, paragraph: !i && u.paragraph }));
+    return edit.map((source, i) => ({ ...manualEdit(u, source), section: !i && u.section, paragraph: !i && u.paragraph }));
   });
 }
 function applyCorrections(doc, items) {
@@ -592,7 +663,7 @@ function scanning(ctx) {
   return ctx && !ctx.signal.aborted && stream && !previewMode && mode === 'live' &&
     !preparing && !document.hidden && els.resultCard.hidden && els.toolsCard.hidden && els.historyCard.hidden;
 }
-function scheduleLiveScan(delay = 650) {
+function scheduleLiveScan(delay = 240) {
   clearTimeout(liveTimer);
   if (scanning(activeJob)) liveTimer = setTimeout(() => liveScan(activeJob), delay);
 }
@@ -610,12 +681,14 @@ async function checkOtherLanguage(frame, ctx) {
     const data = await other.recognize(frame, other.lang === 'kor' ? 6 : 11, ctx.signal);
     const chars = data.text.match(other.lang === 'kor' ? /[가-힣]/g : /[a-z]/gi);
     if (chars?.length >= 3 && data.confidence >= 65 && misses >= 3 && scanning(ctx)) {
+      await other.prepareTranslation({ ...ctx, report() {}, install: false });
+      if (!scanning(ctx) || workingDocument()?.pairs.length || misses < 3) return;
       engine.dispose();
       engine = other;
       direction = other.direction;
       updateDirection();
       log('방향 자동 변경 · ' + direction);
-      startCamera();
+      startCamera(true);
     }
   } catch (e) {
     if (!ctx.signal.aborted) log('반대 방향 확인 실패 · ' + errorText(e));
@@ -631,10 +704,10 @@ async function liveScan(ctx) {
   let stage = '글자 인식 실패';
   try {
     if (els.video.paused) await bounded(els.video.play(), 10000, '영상 재개', ctx.signal);
+    if (!frameChanged(els.video, els.frame, ctx)) return;
     recordVideoSize();
     const doc = openDocument();
     const frame = visibleVideoCanvas(els.video, els.frame, 2240);
-    stats.raw = '';
     const lines = await scanLive(engine, frame, misses, ctx, doc.tiny);
     if (!scanning(ctx)) return;
     if (!lines.length) {
@@ -651,10 +724,6 @@ async function liveScan(ctx) {
     misses = 0;
     doc.tiny = lines.some(({ bbox: b }) => b && (b.y1 - b.y0) * frame.height < 14);
     const result = doc.scan.ingest(lines);
-    stats.recognized = lines
-      .map(l => l.source)
-      .join('\n')
-      .slice(0, 450);
     if (doc.scan.revision === doc.revision) {
       if (result === 'pending') setLiveStatus('글자를 다시 확인하는 중…', 'busy');
       else if (doc.pairs.length) setLiveStatus('이미 읽은 부분 · ' + doc.pairs.length + '문장 유지');
@@ -663,6 +732,7 @@ async function liveScan(ctx) {
     stage = '실시간 번역 실패';
     const raw = doc.scan.units();
     const units = correctedUnits(doc, raw);
+    stats.recognized = units.map(u => u.source).join('\n').slice(0, 450);
     // A large document can outlive the engine's bounded phrase cache.
     // Reuse its own settled translations and submit only changed sentences.
     const known = new Map(doc.pairs.map(p => [p.source, p.target]));
@@ -684,7 +754,6 @@ async function liveScan(ctx) {
         '문장' +
         (doc.scan.sections.length > 1 ? ' · ' + doc.scan.sections.length + '구간' : '')
     );
-    saveHistory().catch(e => log('누적 기록 저장 실패 · ' + errorText(e)));
   } catch (e) {
     fail(ctx, stage, e, startCamera);
   } finally {
@@ -732,13 +801,12 @@ async function processImage(blob) {
     if (items.length > 9) {
       // A dense page is easier to read in the document view. Keep the
       // translated overlay available on demand without obscuring the page.
-      els.overlayLayer.hidden = true;
+      $('sourceMasks').hidden = els.overlayLayer.hidden = true;
       $('overlayToggle').textContent = '번역 보기';
       $('overlayToggle').setAttribute('aria-pressed', 'false');
     }
     ready();
     setProgress(`사진 번역 완료 · ${items.length}개 항목`, 1);
-    saveHistory().catch(e => log('기록 저장 실패 · ' + errorText(e)));
   } catch (e) { fail(ctx, stage, e, () => processImage(blob)); }
 }
 
@@ -773,11 +841,12 @@ async function completeTranslation(original, edit = false) {
   els.resultCard.hidden = true;
   waiting('텍스트 번역 중');
   try {
-    await engine.prepareTranslation(ctx);
+    await engine.prepareTranslation({ ...ctx, install: !edit || !stream });
     ctx.signal.throwIfAborted();
-    const lines = sources.map((source,i) => ({
-      ...(oldPairs.length === sources.length ? oldPairs[i] : { bbox:null }), source
-    }));
+    const lines = sources.map((source, i) => {
+      if (oldPairs.length !== sources.length) return { source, bbox: null };
+      return manualEdit(oldPairs[i], source);
+    });
     const items = await translatedItems(lines, ctx);
     ctx.signal.throwIfAborted();
     ready();
@@ -789,7 +858,6 @@ async function completeTranslation(original, edit = false) {
     controls();
     openReader();
     setProgress('번역 완료', 1);
-    saveHistory().catch(e => log('기록 저장 실패 · ' + errorText(e)));
   } catch (e) { fail(ctx, '텍스트 번역 실패', e, () => completeTranslation(original, edit)); }
 }
 
@@ -872,6 +940,16 @@ for (const input of [els.photoInput, els.cameraInput]) {
 }
 els.textTranslateButton.onclick = () => completeTranslation(els.textInput.value);
 $('retranslateButton').onclick = () => completeTranslation(els.originalEditor.value, true);
+window.addEventListener('pagehide', () => {
+  stopCamera();
+  engine.dispose();
+  documents.clear();
+  els.textInput.value = '';
+  els.historyList.replaceChildren();
+  $('historyCard').hidden = $('toolsCard').hidden = true;
+  document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+});
+window.addEventListener('pageshow', e => { if (e.persisted) startCamera(); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(liveTimer);
   else scheduleLiveScan(200);
@@ -881,8 +959,9 @@ window.addEventListener('resize', () => {
   scheduleLiveScan(150);
 });
 
-installExports({ fileStamp, downloadBlob }, () => ({
-  direction, original: currentOriginal, translation: currentTranslation, photo: currentImageBlob
+installExports({ fileStamp, downloadBlob, saveHistory }, () => ({
+  direction, original: currentOriginal, translation: currentTranslation, photo: currentImageBlob,
+  changes: currentPairs.filter(p => p.correction).map(p => p.original + ' → ' + p.source)
 }));
 
 function fileStamp() {
@@ -921,12 +1000,14 @@ async function saveHistory() {
   const item = {
     id: readingDoc?.id || crypto.randomUUID(), createdAt: Date.now(), direction,
     original: currentOriginal, translation: currentTranslation, engine: currentEngine,
-    pairs: currentPairs.map(({source,target,paragraph,section}) => ({source,target,paragraph,section}))
+    pairs: currentPairs.map(({source,target,paragraph,section,original,correction,review}) =>
+      ({source,target,paragraph,section,original,correction,review}))
   };
   await dbAction('readwrite', (store) => store.put(item));
 }
 async function renderHistory() {
   const items = (await dbAction('readonly', (store) => store.getAll())).sort((a, b) => b.createdAt - a.createdAt);
+  $('deleteHistoryButton').hidden = $('exportHistoryButton').hidden = !items.length;
   els.historyList.replaceChildren(...(items.length ? items.map((item) => {
     const button = document.createElement('button');
     button.className = 'history-item';
@@ -958,6 +1039,13 @@ $('historyButton').addEventListener('click', async () => {
   catch (e) { els.historyList.textContent = '기록 열기 실패 · ' + errorText(e); }
 });
 $('closeHistoryButton').addEventListener('click', () => { els.historyCard.hidden = true; window.scrollTo(0, 0); scheduleLiveScan(); });
+$('deleteHistoryButton').onclick = async () => {
+  if (!confirm('이 브라우저에 저장된 카메라 번역 기록을 모두 삭제할까요? 삭제하면 복구할 수 없어요.')) return;
+  try {
+    await dbAction('readwrite', store => store.clear());
+    await renderHistory();
+  } catch (e) { els.historyList.textContent = '기록 삭제 실패 · ' + errorText(e); }
+};
 $('exportHistoryButton').addEventListener('click', async () => {
   const items = await dbAction('readonly', (store) => store.getAll());
   downloadBlob(new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' }), `translation-history-${fileStamp()}.json`);
@@ -974,7 +1062,7 @@ els.prepareButton.onclick = async () => {
     navigator.storage?.persist?.().catch(e => log(errorText(e)));
     if (!navigator.serviceWorker) throw new Error('이 브라우저는 앱 캐시를 지원하지 않아요.');
     await bounded(navigator.serviceWorker.ready, 30000, '앱 캐시 설치', ctx.signal);
-    if (!engine.translator.persisted) throw new Error('저장 공간을 확인해 주세요. 번역 모델을 저장하지 못했어요.');
+    if (!engine.translator.persisted || !engine.ocrPersisted) throw new Error('저장 공간을 확인해 주세요. 번역 모델을 저장하지 못했어요.');
     ctx.signal.throwIfAborted();
     ready();
     if (!hadStream && !original) idle('오프라인 준비 완료', '현재 번역 방향의 모델을 준비했어요.', startCamera);
@@ -997,7 +1085,14 @@ if ('serviceWorker' in navigator) {
   let controlled = !!navigator.serviceWorker.controller;
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (controlled && !reloading) { reloading = true; location.reload(); }
+    if (controlled && !reloading) {
+      if (currentPairs.length || [...documents.values()].some(doc => doc.pairs.length)) {
+        log('업데이트 설치 완료 · 다음에 열 때 새 버전을 사용해요.');
+      } else {
+        reloading = true;
+        location.reload();
+      }
+    }
     controlled = true;
   });
   navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })

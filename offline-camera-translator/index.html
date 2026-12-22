@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f172a">
   <meta name="description" content="영어와 한국어를 기기 안에서 OCR하고 번역하는 오프라인 카메라 번역 웹앱">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://unpkg.com https://cdn.jsdelivr.net; img-src 'self' blob: data:; style-src 'self'; manifest-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' blob: data:; style-src 'self'; manifest-src 'self'">
+  <meta name="referrer" content="no-referrer">
   <title>오프라인 카메라 번역</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icons/icon.svg">
@@ -17,6 +18,7 @@
       <div id="cameraFrame" class="camera-frame">
         <video id="cameraVideo" playsinline muted></video>
         <img id="previewImage" alt="선택한 사진 미리보기" hidden>
+        <div id="sourceMasks" aria-hidden="true"></div>
         <div id="overlayLayer" class="overlay-layer" aria-label="번역 오버레이"></div>
         <div id="cameraPlaceholder" class="camera-placeholder">
           <div class="viewfinder" aria-hidden="true"><span>A</span><span>가</span></div>
@@ -85,7 +87,7 @@
         <h2>텍스트 직접 입력</h2>
         <button id="closeToolsButton" class="icon-button" type="button">닫기</button>
       </div>
-      <textarea spellcheck="false" autocorrect="off" id="textInput" rows="4" placeholder="번역할 영어 또는 한국어 문장을 입력하세요"></textarea>
+      <textarea spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off" id="textInput" rows="4" placeholder="번역할 영어 또는 한국어 문장을 입력하세요"></textarea>
       <button id="textTranslateButton" class="primary-button wide" type="button">텍스트 번역</button>
       <p class="panel-note">현재 방향의 OCR·번역 모델을 미리 받아두면 오프라인으로 사용할 수 있어요. 번역 모델은 방향당 약 52~54MB입니다.</p>
     </section>
@@ -109,17 +111,29 @@
           <button id="exportButton" type="button">복사 · 저장</button>
         </div>
       </header>
+      <button id="nextReview" type="button" hidden></button>
       <div id="readerBody" tabindex="0" aria-label="번역 본문">
         <p class="reading-meta" id="readingMeta"></p>
         <div id="pairsResult" class="pairs"></div>
         <p id="engineLabel" class="engine-label"></p>
         <details class="original-details">
           <summary>원문 수정해서 다시 번역</summary>
-          <textarea spellcheck="false" autocorrect="off" id="originalEditor" rows="6" aria-label="OCR 원문 수정"></textarea>
+          <textarea spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off" id="originalEditor" rows="6" aria-label="OCR 원문 수정"></textarea>
           <button id="retranslateButton" class="secondary-button wide" type="button">수정한 원문 다시 번역</button>
         </details>
       </div>
     </section>
+    <dialog id="newDocDialog" class="export-dialog" aria-labelledby="newDocTitle">
+      <div class="result-head">
+        <h2 id="newDocTitle">새 문서를 시작할까요?</h2>
+        <button id="cancelNew" class="icon-button" type="button">취소</button>
+      </div>
+      <p class="panel-note">저장하지 않은 내용은 사라져요. 이미 저장한 기록은 그대로 남아요.</p>
+      <div class="export-grid">
+        <button id="discardNew" type="button">저장 없이 시작</button>
+        <button id="saveNew" class="primary-button" type="button">저장하고 시작</button>
+      </div>
+    </dialog>
     <dialog id="exportCard" class="export-dialog" aria-labelledby="exportTitle">
       <div class="result-head">
         <h2 id="exportTitle">복사 · 저장</h2>
@@ -129,7 +143,7 @@
         <button id="copyTranslationButton" type="button">번역 전체 복사</button>
         <button id="copyOriginalButton" type="button">원문 전체 복사</button>
         <button id="downloadTxtButton" type="button">TXT 저장</button>
-        <button id="shareButton" type="button">공유</button>
+        <button id="saveHistoryButton" type="button">기록에 저장</button>
         <button id="downloadPngButton" type="button">번역 PNG 저장</button>
         <button id="downloadOriginalPngButton" type="button">원문+번역 PNG</button>
       </div>
@@ -138,6 +152,7 @@
         <select id="pngPage" aria-label="PNG 페이지"></select>
         <button id="savePage" class="primary-button wide" type="button">선택한 페이지 저장</button>
       </div>
+      <p class="privacy-note">기록에 저장을 누르면 원문과 번역문이 이 브라우저에 남아요. 사진은 기록에 저장하지 않아요.</p>
       <p id="exportFeedback" role="status"></p>
     </dialog>
 
@@ -146,13 +161,15 @@
         <h2>로컬 기록</h2>
         <button id="closeHistoryButton" class="icon-button" type="button">닫기</button>
       </div>
+      <p class="privacy-note">이 브라우저에 저장된 기록이에요. 새 번역은 직접 저장할 때만 남아요.</p>
       <div id="historyList" class="history-list"></div>
+      <button id="deleteHistoryButton" class="secondary-button wide" type="button" hidden>기록 전체 삭제</button>
       <button id="exportHistoryButton" class="secondary-button wide" type="button">기록 JSON 내보내기</button>
     </section>
 
     <footer>
       OCR: Tesseract.js · 번역: Chrome Translator 또는 Bergamot/Mozilla 모델<br>
-      첫 모델 다운로드 때만 네트워크를 사용하고, 사진·텍스트는 전송하지 않습니다.
+      앱과 모델을 설치하거나 업데이트할 때 인터넷을 사용해요. 사진과 글자는 기기에서 처리해요.
     </footer>
   </main>
   <script type="module" src="./startup.js"></script>

@@ -10,6 +10,8 @@ video,#previewImage { position:absolute; inset:0; width:100%; height:100%; objec
 #previewImage { object-fit:contain; background:#060d18; }
 button,label { touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
 button:disabled { cursor:default; opacity:.55; }
+#sourceMasks { position:absolute; inset:0; z-index:2; pointer-events:none; }
+#sourceMasks span { position:absolute; background:#12212c; border-radius:2px; }
 .overlay-layer { position:absolute; inset:0; z-index:3; pointer-events:none; }
 .overlay-label { position:absolute; border:1px solid rgba(255,255,255,.3); border-radius:5px; padding:1px 4px; transform:translate(-2px,-2px); background:#12212c; color:#fff; font-weight:600; line-height:1.22; text-align:left; pointer-events:auto; overflow-wrap:anywhere; box-shadow:0 2px 8px #0002; }
 .overlay-label.selected { background:#0f766e; border-color:#99f6e4; outline:3px solid rgba(20,184,166,.55); z-index:2; }
@@ -160,3 +162,17 @@ body:has(.result-sheet:not([hidden])) .stage-bottom,
 body:has(.result-sheet:not([hidden])) #overlayToggle { visibility:hidden; }
 body:has(.result-sheet:not([hidden])) .live-status { visibility:hidden; }
 body:has(.result-sheet:not([hidden]):not(.photo)) .camera-frame::after { content:''; position:absolute; inset:0; z-index:8; background:linear-gradient(180deg,#101d28e6,#06152299); }
+
+/* Keep reading uninterrupted. Show the OCR evidence only on demand. */
+#nextReview { display:flex; justify-content:space-between; align-items:center; background:#f0f8f5; color:#115e57; border:0; padding:9px 20px; font-weight:700; font-size:13px; }
+#nextReview::after { content:'다음 보기  ›'; font-weight:550; font-size:12px; }
+.pair.review .pair-target { text-decoration:underline dotted #b9781c; text-underline-offset:4px; }
+.pair-source .before,.pair-source .check-note { display:block; font-size:.89em; }
+.pair-source .before { color:#64748b; margin-bottom:3px; }
+.pair-source .method { display:inline-block; color:#09665c; background:#e5f6ef; border-radius:4px; font-size:.78em; margin-right:6px; padding:1px 5px; }
+.pair-source .check-note { color:#935908; font-weight:650; margin-top:4px; }
+.privacy-note { margin:12px 0; font-size:13px; line-height:1.55; color:#52657a; word-break:keep-all; }
+#deleteHistoryButton { color:#ab3b30; margin-bottom:8px; }
+#saveNew { background:var(--accent); color:white; }
+.edit-one { display:none; font-size:12px; line-height:1.5; border:1px solid #cae2dc; background:#f2faf7; color:#075d50; border-radius:9px; font-weight:650; padding:7px 12px; }
+.pair.selected .edit-one { display:block; margin:-.3em 0 1em .85em; }
