@@ -491,7 +491,7 @@ function visibleVideoCanvas(maxSide = 1600, preprocess = true) {
   else cropHeight = videoWidth / frameAspect;
   const cropX = (videoWidth - cropWidth) / 2;
   const cropY = (videoHeight - cropHeight) / 2;
-  const scale = preprocess ? Math.min(2, Math.max(1, 864 / cropWidth), 1920 / cropHeight) : Math.min(1, maxSide / Math.max(cropWidth, cropHeight));
+  const scale = preprocess ? Math.min(2.5, Math.max(1, 1080 / cropWidth), 2400 / cropHeight) : Math.min(1, maxSide / Math.max(cropWidth, cropHeight));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(cropWidth * scale));
   canvas.height = Math.max(1, Math.round(cropHeight * scale));
@@ -499,6 +499,56 @@ function visibleVideoCanvas(maxSide = 1600, preprocess = true) {
   if (preprocess) ctx.filter = 'grayscale(1) contrast(1.12)';
   ctx.drawImage(els.video, cropX, cropY, cropWidth, cropHeight, 0, 0, canvas.width, canvas.height);
   return canvas;
+}
+
+
+async function tileOcr(canvas, baseLines) {
+  const cols = 2, rows = 3, overlap = 0.28;
+  const tileW = canvas.width / cols, tileH = canvas.height / rows;
+  const found = [...baseLines];
+  let done = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = Math.max(0, c * tileW - tileW * overlap / 2);
+      const y = Math.max(0, r * tileH - tileH * overlap / 2);
+      const w = Math.min(canvas.width - x, tileW * (1 + overlap));
+      const h = Math.min(canvas.height - y, tileH * (1 + overlap));
+      const tile = document.createElement('canvas');
+      const scale = 1200 / w;
+      tile.width = 1200;
+      tile.height = Math.round(h * scale);
+      const tctx = tile.getContext('2d');
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = 'high';
+      tctx.drawImage(canvas, x, y, w, h, 0, 0, tile.width, tile.height);
+      done++;
+      setLiveStatus(`작은 글자 확대해서 읽는 중… ${done}/${cols * rows}`);
+      const part = await runOcrDetailed(tile, { quiet: true });
+      for (const line of part.lines) {
+        if (!line.bbox) continue;
+        const mapped = {
+          ...line,
+          bbox: {
+            x0: (x + line.bbox.x0 * w) / canvas.width,
+            y0: (y + line.bbox.y0 * h) / canvas.height,
+            x1: (x + line.bbox.x1 * w) / canvas.width,
+            y1: (y + line.bbox.y1 * h) / canvas.height
+          }
+        };
+        const cx = (mapped.bbox.x0 + mapped.bbox.x1) / 2;
+        const cy = (mapped.bbox.y0 + mapped.bbox.y1) / 2;
+        const dup = found.some((other) => {
+          if (!other.bbox) return other.source === mapped.source;
+          const ox = (other.bbox.x0 + other.bbox.x1) / 2;
+          const oy = (other.bbox.y0 + other.bbox.y1) / 2;
+          return Math.abs(ox - cx) < 0.08 && Math.abs(oy - cy) < 0.035;
+        });
+        if (!dup) found.push(mapped);
+      }
+    }
+  }
+  found.sort((a, b) => ((a.bbox?.y0 ?? 0) - (b.bbox?.y0 ?? 0)) || ((a.bbox?.x0 ?? 0) - (b.bbox?.x0 ?? 0)));
+  return found.slice(0, 60);
 }
 
 function scheduleLiveScan(delay = 450) {
@@ -538,6 +588,11 @@ async function liveScan() {
       }
     }
     if (generation !== scanGeneration || previewMode || !stream) return;
+    if (result.lines.length < 3) {
+      const tiled = await tileOcr(canvas, result.lines);
+      if (generation !== scanGeneration || previewMode || !stream) return;
+      if (tiled.length > result.lines.length) result = { ...result, lines: tiled };
+    }
     const signature = result.lines.map((line) => line.source).join('|');
     if (!result.lines.length) {
       if (lastLiveSignature) clearOverlay();
