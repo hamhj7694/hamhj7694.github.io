@@ -83,7 +83,7 @@ h2 { font-size: 18px; font-weight: 700; margin: 28px 0 12px; }
 .btn-sm { flex: none; padding: 10px 16px; font-size: 14px; min-height: 44px; }
 
 /* 하단 탭 */
-.tabbar { position: fixed; left: 50%; transform: translateX(-50%); width: 100%; max-width: 560px; bottom: 0; height: calc(var(--tab-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); background: #fff; border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(6, 1fr); z-index: 30; }
+.tabbar { position: fixed; left: 50%; transform: translateX(-50%); width: 100%; max-width: 560px; bottom: 0; height: calc(var(--tab-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); background: #fff; border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(5, 1fr); z-index: 30; }
 .tabbar button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: var(--muted); min-height: 48px; }
 .tabbar button.on { color: var(--ink); }
 .tabbar .ico { font-size: 19px; line-height: 1; font-weight: 400; }
@@ -221,3 +221,35 @@ h2 { font-size: 18px; font-weight: 700; margin: 28px 0 12px; }
 .place-card strong { font-size: 15px; }
 .place-card .sub { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
 .place-card a.chip { text-decoration: none; white-space: nowrap; }
+
+/* v5 역프롬프팅 재설계: 코디가 첫 화면, 편집은 아래로 */
+.topbar { padding: 16px 20px 2px; }
+.logo { font-size: 17px; }
+.logo em { display: none; }
+.week-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-top: 8px; }
+.week-title { font-size: 24px; margin-top: 4px; }
+.week-head .week-nav { margin: 0; }
+.week-head .week-nav .chip { min-width: 44px; }
+.day-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.day-line strong { font-size: 16px; }
+.chip-mini { min-height: 32px; padding: 4px 10px; font-size: 12px; }
+.seg { margin-top: 12px; }
+.look-wrap { margin-top: 10px; }
+.look-wrap img { aspect-ratio: 4/5; object-fit: contain; }
+.reason { border-left: none; padding-left: 0; margin-top: 12px; font-size: 14px; color: #333; }
+.day-edit { margin-top: 26px; border-top: 2px solid var(--ink); padding-top: 14px; }
+.section-title { font-size: 16px; margin: 0 0 4px; }
+.fold { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+.fold summary { font-size: 14px; font-weight: 700; cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.fold-section { margin-top: 22px; }
+.fold-section > summary { font-size: 18px; }
+.season-line { margin-top: 8px; font-size: 13px; line-height: 1.55; color: #333; }
+.season-line strong { color: var(--accent); }
+.chips { gap: 6px; }
+.chip { padding: 8px 12px; font-size: 13px; min-height: 38px; }
+#toast-root { bottom: calc(var(--tab-h) + 92px); }
+.toast { border-radius: 8px; max-width: 88vw; }
+
+/* 캘린더 1주/1달 토글 */
+.cal-mode-seg { margin: 4px 0 14px; }
+.cal-mode-seg button { min-height: 40px; }

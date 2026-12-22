@@ -45,7 +45,7 @@ state.taste = state.taste || { weights: { color: {}, fit: {}, material: {}, form
 state.dressCodes = state.dressCodes || [];
 state.trips = state.trips || [];
 state.weatherAlerts = state.weatherAlerts || [];
-let ui = { tab: 'week', view: 'look', selDate: todayIso(), weekOffset: 0, calMonthOffset: 0, closetQuery: '', closetCat: 'all', shopCat: 'all', shopSort: 'rec', closetFilter: 'all', onboardStep: 0, onboardDays: {}, regTab: 'basic', tripId: null, pendingSwap: null };
+let ui = { tab: 'calendar', calMode: 'week', view: 'look', selDate: todayIso(), weekOffset: 0, calMonthOffset: 0, closetQuery: '', closetCat: 'all', shopCat: 'all', shopSort: 'rec', closetFilter: 'all', onboardStep: 0, onboardDays: {}, regTab: 'basic', tripId: null, pendingSwap: null };
 
 function load() { try { return JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { return null; } }
 function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { toast('저장 공간이 부족해요. 사진 수를 줄여주세요'); } }
@@ -390,14 +390,14 @@ function sourceLabel(src) {
 function render() {
   const app = $('#app');
   if (!state.onboarded) { app.innerHTML = onboardHtml(); return; }
-  const views = { week: weekHtml, calendar: calendarHtml, closet: closetHtml, register: registerHtml, shop: shopHtml, my: myHtml };
+  const views = { calendar: calendarTabHtml, closet: closetHtml, register: registerHtml, shop: shopHtml, my: myHtml };
   app.innerHTML = `
     <header class="topbar"><div class="logo">주간 코디<em>중요한 날부터 고정했어요</em></div>
     <button class="small" data-action="install" id="install-btn" hidden>앱 설치</button></header>
     <main>${views[ui.tab]()}</main>
-    ${ui.tab === 'week' || ui.tab === 'calendar' ? ctaHtml() : ''}
+    ${ui.tab === 'calendar' ? ctaHtml() : ''}
     <nav class="tabbar">
-      ${[['week', '▦', '이번 주'], ['calendar', '▩', '캘린더'], ['register', '', '등록'], ['closet', '▤', '옷장'], ['shop', '◍', '상점'], ['my', '○', '마이']]
+      ${[['calendar', '▩', '캘린더'], ['closet', '▤', '옷장'], ['register', '', '등록'], ['shop', '◍', '상점'], ['my', '○', '마이']]
         .map(([id, ico, label]) => id === 'register'
           ? `<button data-action="tab" data-tab="register" aria-label="옷 등록" class="${ui.tab === 'register' ? 'on' : ''}"><span class="plus">＋</span><span>등록</span></button>`
           : `<button data-action="tab" data-tab="${id}" class="${ui.tab === id ? 'on' : ''}" aria-current="${ui.tab === id ? 'page' : 'false'}"><span class="ico">${ico}</span>${label}</button>`).join('')}
@@ -410,7 +410,7 @@ function outfitBodyHtml(sel, plan, items) {
   if (sel.occasion === 'rest') {
     body = `<div class="empty"><div class="big">☁</div><h2>쉬는 날이에요</h2><p class="muted">코디 계획 없이 편하게 입으세요.</p></div>`;
   } else if (!items.length) {
-    body = `<div class="empty"><img src="${demoLookFor(sel.occasion)}" alt="" style="width:180px;aspect-ratio:3/4;object-fit:cover;object-position:top;border-radius:4px;margin:0 auto 16px">
+    body = `<div class="empty"><img src="${demoLookFor(sel.occasion)}" alt="" style="width:130px;aspect-ratio:3/4;object-fit:cover;object-position:top;border-radius:4px;margin:0 auto 16px">
       <h2>아직 코디가 없어요</h2><p class="muted">${esc(plan.reason || '옷을 등록하면 주간 코디를 짜드려요.')}</p>
       <p style="margin-top:16px"><button class="btn btn-primary btn-sm" data-action="tab" data-tab="register">옷 등록하기</button></p></div>`;
   } else if (ui.view === 'look') {
@@ -455,46 +455,53 @@ function weekHtml() {
   }).join('');
   const body = outfitBodyHtml(sel, plan, items);
   const weekLabel = ui.weekOffset === 0 ? '이번 주' : ui.weekOffset === 1 ? '다음 주' : ui.weekOffset === -1 ? '지난주' : (ui.weekOffset > 0 ? ui.weekOffset + '주 뒤' : (-ui.weekOffset) + '주 전');
-  const rangeLabel = `${Number(dates[0].slice(0, 4))}년 ${Number(dates[0].slice(5, 7))}월 ${Number(dates[0].slice(8))}일 – ${Number(dates[6].slice(5, 7))}월 ${Number(dates[6].slice(8))}일`;
+  const rangeLabel = `${Number(dates[0].slice(5, 7))}/${Number(dates[0].slice(8))} – ${Number(dates[6].slice(5, 7))}/${Number(dates[6].slice(8))}`;
   const weekHolidays = dates.map((d) => dayInfo(d)).filter((i) => i.holiday);
+  const isToday = ui.selDate === todayIso();
+  const dayTitle = isToday ? '오늘 입을 옷' : `${fmtDate(ui.selDate)} 코디`;
   return `
-    <p class="eyebrow">${weekLabel} · ${rangeLabel}</p>
-    <h1>${weekLabel}, 중요한 날부터<br>고정했어요.</h1>
-    <div class="week-nav">
-      <button class="chip" data-action="week-nav" data-d="-1">← 지난주</button>
-      ${ui.weekOffset !== 0 ? '<button class="chip on" data-action="week-nav" data-d="0">이번 주로</button>' : ''}
-      <button class="chip" data-action="week-nav" data-d="1">다음 주 →</button>
-    </div>
-    ${weekHolidays.length ? `<p class="holiday-note">${weekHolidays.map((i) => `${Number(i.date.slice(5, 7))}/${Number(i.date.slice(8))} ${esc(i.holiday.name)}`).join(' · ')} — 중요한 날로 먼저 고정해뒀어요</p>` : ''}
-    <form id="week-text-form" class="nl-week">
-      <label for="week-text">이번 주 일정, 말로 적어주세요</label>
-      <div style="display:flex;gap:8px">
-        <input type="text" id="week-text" name="text" placeholder="예) 월~금 출근, 수요일 회식, 금요일 데이트, 주말은 집에서 쉬어" autocomplete="off">
-        <button class="btn btn-primary btn-sm" type="submit">적용</button>
+    <div class="week-head">
+      <div><p class="eyebrow">${weekLabel} · ${rangeLabel}</p>
+      <h1 class="week-title">${dayTitle}</h1></div>
+      <div class="week-nav">
+        <button class="chip" data-action="week-nav" data-d="-1" aria-label="지난주">←</button>
+        ${ui.weekOffset !== 0 ? '<button class="chip on" data-action="week-nav" data-d="0">이번 주</button>' : ''}
+        <button class="chip" data-action="week-nav" data-d="1" aria-label="다음 주">→</button>
       </div>
-    </form>
-    <div class="week-strip">${strip}</div>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
-      <strong>${fmtDate(ui.selDate)} · ${esc(occasionById(sel.occasion).label)}${sel.holiday ? ' · ' + esc(sel.holiday.name) : ''}${sel.person ? ' · ' + esc(sel.person) : ''}</strong>
-      <span class="small">${weatherOf(ui.selDate).temp}°${weatherOf(ui.selDate).rain ? ' · 비' : ''} (서울)
-      <button class="chip" style="min-height:32px;padding:4px 10px;font-size:12px" data-action="weather-refresh">날씨 새로고침</button></span>
     </div>
-    ${(sel.holiday || sel.seasonal) ? `<div class="season-banner">
-      <strong>${esc(sel.holiday ? sel.holiday.name : sel.seasonal.label)}</strong>
-      <span>${esc(sel.holiday ? sel.holiday.tip : sel.seasonal.tip)}</span>
-      ${sel.autoImportant || sel.dismissed ? `<button class="chip ${sel.autoImportant ? 'on' : ''}" data-action="toggle-important">${sel.autoImportant ? '● 중요한 날로 고정됨 (해제)' : '중요한 날로 고정하기'}</button>` : ''}
-    </div>` : ''}
-    <div class="chips">${OCCASIONS.map((o) => `<button class="chip ${sel.occasion === o.id ? 'on' : ''}" data-action="set-occasion" data-occ="${o.id}">${o.label}${o.important ? ' ●' : ''}</button>`).join('')}</div>
-    ${personDressRowHtml(sel)}
+    <div class="week-strip">${strip}</div>
+    <div class="day-line">
+      <strong>${esc(occasionById(sel.occasion).label)}${sel.holiday ? ' · ' + esc(sel.holiday.name) : ''}${sel.person ? ' · ' + esc(sel.person) : ''}${sel.important ? ' <span class="pin">● 중요한 날</span>' : ''}</strong>
+      <span class="small">${weatherOf(ui.selDate).temp}°${weatherOf(ui.selDate).rain ? ' · 비' : ''} 서울
+      <button class="chip chip-mini" data-action="weather-refresh">날씨 ↻</button></span>
+    </div>
     ${weatherAlertHtml(sel, plan)}
     <div class="seg" role="tablist">
       ${[['look', '착장 전신'], ['comp', '구성 카드'], ['text', '글씨 리스트']].map(([v, l]) =>
         `<button data-action="view" data-view="${v}" class="${ui.view === v ? 'on' : ''}">${l}</button>`).join('')}
     </div>
     ${body}
+    ${plan.reason && items.length ? `<p class="reason">${esc(plan.reason)}</p>` : ''}
     ${ratingRowHtml(sel, plan, items)}
     ${swapReasonHtml()}
-    ${plan.reason && items.length ? `<p class="reason">${esc(plan.reason)}</p>` : ''}
+    <section class="day-edit">
+      <h2 class="section-title">이 날 일정</h2>
+      ${personDressRowHtml(sel)}
+      <details class="fold">
+        <summary>일정 종류 직접 고르기</summary>
+        <div class="chips">${OCCASIONS.map((o) => `<button class="chip ${sel.occasion === o.id ? 'on' : ''}" data-action="set-occasion" data-occ="${o.id}">${o.label}${o.important ? ' ●' : ''}</button>`).join('')}</div>
+        ${(sel.autoImportant || sel.dismissed) ? `<button class="chip ${sel.autoImportant ? 'on' : ''}" data-action="toggle-important">${sel.autoImportant ? '● 중요한 날로 고정됨 (해제)' : '중요한 날로 고정하기'}</button>` : ''}
+      </details>
+      <details class="fold">
+        <summary>한 주 일정 한 번에 적기</summary>
+        <form id="week-text-form" class="nl-week">
+          <div style="display:flex;gap:8px">
+            <input type="text" id="week-text" name="text" placeholder="예) 월~금 출근, 수요일 회식, 금요일 데이트, 주말은 집에서 쉬어" autocomplete="off">
+            <button class="btn btn-primary btn-sm" type="submit">적용</button>
+          </div>
+        </form>
+      </details>
+    </section>
     ${needs.length ? `<button class="banner" data-action="tab" data-tab="shop"><span><strong>${esc(needs[0].example)}이(가) 없어 코디가 막혀 있어요</strong><span class="small">${esc(needs[0].label)}을 채우면 조합 ${needs[0].combos}개가 열려요</span></span><span class="go">진단 보기 →</span></button>` : ''}
     ${laundryCount ? `<button class="banner" data-action="tab" data-tab="closet"><span><strong>세탁 바구니에 ${laundryCount}벌 있어요</strong><span class="small">빨래 요일: ${state.settings.laundryDays.map((d) => DOW[d] + '요일').join('·')}</span></span><span class="go">옷장 →</span></button>` : ''}
   `;
@@ -509,8 +516,15 @@ function ctaHtml() {
 }
 
 
-/* ----- 캘린더 ----- */
-function calendarHtml() {
+/* ----- 캘린더 (1주/1달 토글) ----- */
+function calendarTabHtml() {
+  const toggle = `<div class="seg cal-mode-seg" role="tablist" aria-label="캘린더 보기 방식">
+      ${[['week', '1주'], ['month', '1달']].map(([m, l]) =>
+        `<button data-action="cal-mode" data-mode="${m}" class="${ui.calMode === m ? 'on' : ''}" aria-selected="${ui.calMode === m}">${l}</button>`).join('')}
+    </div>`;
+  return toggle + (ui.calMode === 'month' ? monthHtml() : weekHtml());
+}
+function monthHtml() {
   const now = new Date(todayIso() + 'T00:00:00');
   const base = new Date(now.getFullYear(), now.getMonth() + ui.calMonthOffset, 1);
   const year = base.getFullYear(), month = base.getMonth();
@@ -545,16 +559,9 @@ function calendarHtml() {
     <div class="cal-detail">
       <div style="display:flex;justify-content:space-between;align-items:center">
         <strong>${fmtDate(ui.selDate)} · ${esc(occasionById(sel.occasion).label)}${sel.holiday ? ' · ' + esc(sel.holiday.name) : ''}</strong>
-        <button class="chip" data-action="goto-week">주간표에서 보기</button>
+        <button class="chip" data-action="cal-mode" data-mode="week">1주로 보기</button>
       </div>
-      ${(sel.holiday || sel.seasonal) ? `<div class="season-banner">
-        <strong>${esc(sel.holiday ? sel.holiday.name : sel.seasonal.label)}</strong>
-        <span>${esc(sel.holiday ? sel.holiday.tip : sel.seasonal.tip)}</span>
-        ${sel.autoImportant || sel.dismissed ? `<button class="chip ${sel.autoImportant ? 'on' : ''}" data-action="toggle-important">${sel.autoImportant ? '● 중요한 날로 고정됨 (해제)' : '중요한 날로 고정하기'}</button>` : ''}
-      </div>` : ''}
-      <p class="small" style="margin-top:12px">이 날 일정 고르기</p>
-      <div class="chips">${OCCASIONS.map((o) => `<button class="chip ${sel.occasion === o.id ? 'on' : ''}" data-action="set-occasion" data-occ="${o.id}">${o.label}${o.important ? ' ●' : ''}</button>`).join('')}</div>
-      ${personDressRowHtml(sel)}
+      ${(sel.holiday || sel.seasonal) ? `<p class="season-line"><strong>${esc(sel.holiday ? sel.holiday.name : sel.seasonal.label)}</strong> · ${esc(sel.holiday ? sel.holiday.tip : sel.seasonal.tip)}</p>` : ''}
       ${weatherAlertHtml(sel, plan)}
       <div class="seg" role="tablist">
         ${[['look', '착장 전신'], ['comp', '구성 카드'], ['text', '글씨 리스트']].map(([v, l]) =>
@@ -565,6 +572,10 @@ function calendarHtml() {
       ${swapReasonHtml()}
       ${plan.reason && items.length ? `<p class="reason">${esc(plan.reason)}</p>` : ''}
       ${state.lookbook.some((l) => l.date === ui.selDate) ? '<p class="holiday-note" style="color:var(--ok)">✓ 이 날 착장이 룩북에 기록돼 있어요</p>' : ''}
+      <section class="day-edit"><h2 class="section-title">이 날 일정</h2>
+      ${personDressRowHtml(sel)}
+      <details class="fold"><summary>일정 종류 직접 고르기</summary>
+      <div class="chips">${OCCASIONS.map((o) => `<button class="chip ${sel.occasion === o.id ? 'on' : ''}" data-action="set-occasion" data-occ="${o.id}">${o.label}${o.important ? ' ●' : ''}</button>`).join('')}</div></details></section>
     </div>`;
 }
 
@@ -581,7 +592,7 @@ function closetHtml() {
     <p class="eyebrow">Wardrobe</p>
     <div class="cal-head"><h1>내 옷장 관리</h1>
       <button class="btn btn-primary btn-sm" data-action="tab" data-tab="register">＋ 옷 등록</button></div>
-    <p class="muted" style="margin-top:6px">총 ${state.items.length}벌 · 옷을 눌러 수정·상태 변경·삭제를 할 수 있어요. 출처와 상관없이 전부 코디 대상이에요.</p>
+    <p class="muted" style="margin-top:6px">총 ${state.items.length}벌</p>
     ${laundry.length ? `<div class="banner"><span><strong>세탁 바구니 ${laundry.length}벌</strong><span class="small">빨래가 끝나면 깨끗한 상태로 돌려놓으세요</span></span><button class="btn btn-primary btn-sm" data-action="laundry-done">빨래 완료</button></div>` : ''}
     <div class="field" style="margin:12px 0 0"><input type="text" id="closet-search" placeholder="옷 이름·색상·카테고리 검색" value="${esc(ui.closetQuery)}"></div>
     <div class="chips">${filters.map(([id, l]) => `<button class="chip ${ui.closetFilter === id ? 'on' : ''}" data-action="closet-filter" data-f="${id}">${l}</button>`).join('')}</div>
@@ -656,8 +667,7 @@ function shopHtml() {
   const { recs, needs, dontBuy } = recommendedProducts();
   return `
     <p class="eyebrow">Shop</p><h1>상점</h1>
-    <p class="muted" style="margin-top:6px">부족한 옷을 진단해서 추천하고, 자체 상품과 제휴 상품을 여기서 살 수 있어요.</p>
-    <div class="banner" style="cursor:default"><span><strong>지금은 데모 상품이에요</strong><span class="small">실제 제휴 연결 후 교체됩니다. 진단은 광고가 바꾸지 않아요.</span></span></div>
+    <p class="muted" style="margin-top:6px">데모 상품이에요. 실제 제휴 연결 후 교체됩니다.</p>
     ${needs.length ? `<h2>병목 진단</h2>${needs.map((n) => `<p class="reason" style="margin-top:10px"><strong>${esc(n.example)}</strong> 같은 ${esc(n.label)}이(가) ${n.have}벌이라 코디 ${n.blocked}개가 막혀 있어요. 채우면 조합 ${n.combos}개가 열려요.</p>`).join('')}` : '<h2>병목 진단</h2><p class="muted">지금 옷장으로 이번 주 코디가 막히는 곳은 없어요.</p>'}
     ${dontBuy.map((d) => `<p class="reason" style="margin-top:10px;border-color:var(--warn)"><strong>사지 마세요.</strong> ${esc(d.colorName)} ${catLabel(d.category)}이(가) 이미 ${d.count}벌 있어요.</p>`).join('')}
     ${recs.length ? `<h2>내 옷장에 맞는 추천</h2><div class="grid">${recs.map((r) => productCard(r.product, r.need)).join('')}</div>` : ''}
@@ -727,14 +737,16 @@ function myHtml() {
     <div class="field"><label>아침 알림 시간</label><input type="time" id="notify-time" value="${esc(s.notifyTime)}"></div>
     <button class="list-row" data-action="notify" data-k="notifyWeek"><span>일요일 주간표 알림<span class="sub">일요일 저녁 8시에 다음 주 계획을 알려줘요</span></span><span class="switch ${s.notifyWeek ? 'on' : ''}"></span></button>
     ${notifyPermissionHtml()}
-    <h2>도움말</h2>
+    <details class="fold fold-section"><summary>도움말</summary>
     <details class="faq"><summary>중요한 날은 어떻게 정해지나요?</summary><p>면접·데이트·상견례·소개팅과 크리스마스·설날·추석 같은 공휴일은 중요한 날 후보로 먼저 고정해요. 캘린더에서 날짜를 눌러 해제할 수 있어요.</p></details>
     <details class="faq"><summary>착장 이미지는 내 옷인가요?</summary><p>지금은 일정 유형에 맞는 AI 생성 데모 착장이에요. 실제 생성 API를 연결하면 내 옷 기준으로 교체됩니다.</p></details>
     <details class="faq"><summary>배송 중인 옷은 코디에 들어가나요?</summary><p>도착 예정일 이후 코디에만 포함돼요. 환불 가능 기간인 옷은 태그 주의 표시가 붙어요.</p></details>
     <details class="faq"><summary>내 데이터는 어디에 저장되나요?</summary><p>이 기기의 브라우저에만 저장돼요. 마이에서 JSON으로 백업할 수 있어요.</p></details>
-    <h2>데이터</h2>
+    </details>
+    <details class="fold fold-section"><summary>데이터</summary>
     <button class="list-row" data-action="export-data"><span>데이터 내보내기<span class="sub">JSON 파일로 백업</span></span><span>→</span></button>
     <button class="list-row" data-action="reset-data"><span>전체 초기화<span class="sub">옷장·계획·사진을 모두 지워요</span></span><span>→</span></button>
+    </details>
     <p class="small" style="margin-top:18px">착장 이미지에는 "AI 생성" 라벨이 표시됩니다. 제휴 상품에는 수수료 수령 표시가 붙어요. 사진과 옷장 데이터는 이 기기에만 저장됩니다.</p>
   `;
 }
@@ -784,7 +796,7 @@ function openSheet(html) {
 function closeSheet() { $('#sheet-root').innerHTML = ''; }
 function itemSheet(id) {
   const i = itemById(id); if (!i) return;
-  const inPlan = ui.tab === 'week' && state.plan[ui.selDate] && state.plan[ui.selDate].itemIds.includes(id);
+  const inPlan = ui.tab === 'calendar' && state.plan[ui.selDate] && state.plan[ui.selDate].itemIds.includes(id);
   openSheet(`
     <h3>${esc(i.name)}</h3>
     <p class="muted">${catLabel(i.category)} · ${esc(i.colorName)} · ${esc(i.fit || '')} · ${esc(i.material || '')}</p>
@@ -889,7 +901,18 @@ const actions = {
     if (!state.plan[ui.selDate]) generateWeek();
     render();
   },
-  'goto-week': () => { ui.tab = 'week'; render(); window.scrollTo(0, 0); },
+  'cal-mode': (el) => {
+    ui.calMode = el.dataset.mode;
+    // 모드를 바꿔도 선택 날짜를 유지하고, 그 날짜가 보이는 주/달로 맞춘다
+    if (ui.calMode === 'week') {
+      ui.weekOffset = Math.round((new Date(mondayOf(ui.selDate)) - new Date(mondayOf(todayIso()))) / 604800000);
+      if (!state.plan[ui.selDate]) generateWeek();
+    } else {
+      const sel = new Date(ui.selDate + 'T00:00:00'); const now = new Date(todayIso() + 'T00:00:00');
+      ui.calMonthOffset = (sel.getFullYear() - now.getFullYear()) * 12 + (sel.getMonth() - now.getMonth());
+    }
+    render();
+  },
   'edit-item': (el) => editItemSheet(el.dataset.id),
   'delete-item-ask': (el) => deleteItemSheet(el.dataset.id),
   'toggle-important': () => {
@@ -1030,7 +1053,7 @@ const actions = {
   'onboard-occ': (el) => { ui.onboardDays[el.dataset.date] = el.dataset.occ; render(); },
   'onboard-finish': () => {
     for (const [date, occ] of Object.entries(ui.onboardDays)) state.days[date] = { occasion: occ };
-    state.onboarded = true; save(); generateWeek(); ui.tab = 'week'; render();
+    state.onboarded = true; save(); generateWeek(); ui.tab = 'calendar'; ui.calMode = 'week'; render();
     toast('첫 주간표가 완성됐어요');
   }
 };
@@ -1243,14 +1266,14 @@ function personDressRowHtml(sel) {
     </form>
     ${tags.length ? `<div class="chips" style="margin:8px 0 0">${tags.map((t) =>
       `<span class="chip tag-chip">${esc(t.label)}<button type="button" data-action="tag-remove" data-type="${esc(t.type)}" aria-label="${esc(t.label)} 태그 제거">✕</button></span>`).join('')}</div>
-      <p class="small" style="margin-top:4px">이렇게 이해했어요. 틀리면 태그를 지우거나 아래 칩으로 고치세요.</p>` : ''}
+` : ''}
     ${placeCardHtml(sel)}
     ${state.dressCodes.length ? `<div class="chips" style="margin:8px 0 0">
       <span class="small" style="align-self:center">드레스코드</span>
       <button class="chip ${!sel.dressCode ? 'on' : ''}" data-action="set-dresscode" data-id="">없음</button>
       ${state.dressCodes.map((d) => `<button class="chip ${sel.dressCode && sel.dressCode.id === d.id ? 'on' : ''}" data-action="set-dresscode" data-id="${d.id}">${esc(d.name)}</button>`).join('')}
     </div>` : ''}
-    ${sel.person ? `<p class="small" style="margin-top:6px">${esc(sel.person)}님에게는 입었던 상의와 같은 코디를 피해서 골라요.</p>` : ''}
+
   </div>`;
 }
 
