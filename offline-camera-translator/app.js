@@ -95,6 +95,11 @@ async function startCamera() {
     });
     els.video.srcObject = stream;
     await els.video.play();
+    if (previewMode) {
+      els.captureButton.disabled = false;
+      els.cameraButton.textContent = '카메라 끄기';
+      return;
+    }
     previewMode = false;
     els.preview.hidden = true;
     els.video.hidden = false;
@@ -173,7 +178,7 @@ function normalizeOcrLines(data, width, height) {
         x1: line.bbox.x1 / width, y1: line.bbox.y1 / height
       } : null
     }))
-    .filter((line) => line.source.length >= 2 && line.confidence >= 32)
+    .filter((line) => (line.source.length >= 2 || line.confidence >= 65) && line.confidence >= 25)
     .slice(0, 40);
 }
 
@@ -207,7 +212,7 @@ async function chromeTranslate(text, from, to, onChunk, quiet = false) {
     targetLanguage: to,
     monitor(monitor) {
       monitor.addEventListener('downloadprogress', (event) => {
-        if (!quiet) setProgress(`Chrome 번역 모델 다운로드 중… ${Math.round(event.loaded * 100)}%`, .6 + event.loaded * .25);
+        if (quiet) setLiveStatus(`번역 모델 다운로드 중… ${Math.round(event.loaded * 100)}% (처음 한 번만)`); else setProgress(`Chrome 번역 모델 다운로드 중… ${Math.round(event.loaded * 100)}%`, .6 + event.loaded * .25);
       });
     }
   });
@@ -273,7 +278,7 @@ function getBergamot() {
 }
 
 async function bergamotTranslate(text, from, to, onChunk, quiet = false) {
-  bergamotProgress = quiet ? null : (ratio) => setProgress(`번역 모델 준비 중… ${Math.round(ratio * 100)}%`, .55 + ratio * .3);
+  bergamotProgress = quiet ? (ratio) => setLiveStatus(`번역 모델 다운로드 중… ${Math.round(ratio * 100)}% (처음 한 번만)`) : (ratio) => setProgress(`번역 모델 준비 중… ${Math.round(ratio * 100)}%`, .55 + ratio * .3);
   const translator = getBergamot();
   const chunks = splitChunks(text, 900);
   const output = [];
@@ -475,7 +480,7 @@ async function processImage(blob) {
   }
 }
 
-function visibleVideoCanvas(maxWidth = 1280, preprocess = true) {
+function visibleVideoCanvas(maxSide = 1600, preprocess = true) {
   const videoWidth = els.video.videoWidth;
   const videoHeight = els.video.videoHeight;
   const frameAspect = els.frame.clientWidth / els.frame.clientHeight;
@@ -486,7 +491,7 @@ function visibleVideoCanvas(maxWidth = 1280, preprocess = true) {
   else cropHeight = videoWidth / frameAspect;
   const cropX = (videoWidth - cropWidth) / 2;
   const cropY = (videoHeight - cropHeight) / 2;
-  const scale = Math.min(1, maxWidth / cropWidth);
+  const scale = Math.min(1, maxSide / Math.max(cropWidth, cropHeight));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(cropWidth * scale));
   canvas.height = Math.max(1, Math.round(cropHeight * scale));
@@ -508,16 +513,17 @@ async function liveScan() {
   liveBusy = true;
   const generation = scanGeneration;
   try {
-    setLiveStatus('실시간으로 글자 읽는 중…');
-    const canvas = visibleVideoCanvas(1280, true);
+    setLiveStatus('글자 읽는 중… (방향: ' + els.sourceLabel.textContent + ' → ' + els.targetLabel.textContent + ')');
+    const canvas = visibleVideoCanvas(1600, true);
     const result = await runOcrDetailed(canvas, { quiet: true });
     if (generation !== scanGeneration || previewMode || !stream) return;
     const signature = result.lines.map((line) => line.source).join('|');
     if (!result.lines.length) {
       if (lastLiveSignature) clearOverlay();
       lastLiveSignature = '';
-      setLiveStatus('글자를 비춰주세요');
+      setLiveStatus('글자를 찾지 못했어요 · 방향(' + els.sourceLabel.textContent + ')과 거리를 확인하세요');
     } else if (signature !== lastLiveSignature) {
+      setLiveStatus(`글자 ${result.lines.length}줄 찾음 · 번역 중…`);
       const targets = await translateLines(result.lines.map((line) => line.source), { quiet: true });
       if (generation !== scanGeneration || previewMode || !stream) return;
       const items = result.lines.map((line, i) => ({ ...line, target: targets[i] }));
@@ -531,7 +537,7 @@ async function liveScan() {
     }
   } catch (error) {
     console.warn('Live scan failed', error);
-    setLiveStatus('모델 준비 중이거나 글자를 읽기 어려워요');
+    setLiveStatus(`문제: ${(error.message || error).toString().slice(0, 90)}`);
   } finally {
     liveBusy = false;
     scheduleLiveScan(650);
@@ -611,7 +617,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('resize', () => {
   if (liveItems.length && els.video.videoWidth && !previewMode) {
-    const canvas = visibleVideoCanvas(1280, false);
+    const canvas = visibleVideoCanvas(1600, false);
     renderOverlay(liveItems, canvas.width, canvas.height);
   }
 });
@@ -808,6 +814,8 @@ window.addEventListener('paste', (event) => {
 });
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('Service worker failed', error));
+  navigator.serviceWorker.register('./sw.js').then((reg) => reg.update()).catch((error) => console.warn('Service worker failed', error));
+  let swReloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!swReloaded) { swReloaded = true; location.reload(); } });
 }
 startCamera();
