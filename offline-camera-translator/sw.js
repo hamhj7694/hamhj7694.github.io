@@ -1,4 +1,4 @@
-const CACHE = 'offline-camera-translator-v6-ready-capture';
+const CACHE = 'offline-camera-translator-v7-ready-capture';
 const MODELS = 'offline-camera-translator-models-v1';
 const APP_SHELL = [
   './', './index.html', './styles.css', './startup.js', './app.js', './engines.js', './vision.js',

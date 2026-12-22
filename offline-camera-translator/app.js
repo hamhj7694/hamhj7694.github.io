@@ -1,7 +1,7 @@
 import { LocalEngine, bounded, errorText } from './engines.js';
 import { canvasToBlob, imageToCanvas, visibleVideoCanvas, videoCrop, scanLive, scanPhoto } from './vision.js';
 
-const VERSION = 'v6-ready-capture';
+const VERSION = 'v7-ready-capture';
 const $ = (id) => document.getElementById(id);
 const els = {
   directionButton: $('directionButton'), sourceLabel: $('sourceLabel'), targetLabel: $('targetLabel'),
@@ -329,16 +329,19 @@ function renderOverlay(items, sourceWidth, sourceHeight) {
     button, x: button.offsetLeft, y: button.offsetTop,
     width: button.offsetWidth, height: button.offsetHeight
   })).sort((a, b) => a.y - b.y);
-  const bottom = els.frame.clientHeight;
+  separateLabels(boxes, els.frame.clientHeight);
+  for (const box of boxes) box.button.style.top = box.y + 'px';
+}
+
+function separateLabels(boxes, bottom) {
   boxes.forEach((box, i) => {
-    const original = box.y;
     for (let j = 0; j < i; j++) {
       const prev = boxes[j];
       if (box.x < prev.x + prev.width && prev.x < box.x + box.width) {
         box.y = Math.max(box.y, prev.y + prev.height + 2);
       }
     }
-    if (box.y !== original && box.y + box.height < bottom) box.button.style.top = box.y + 'px';
+    box.y = Math.max(0, Math.min(box.y, bottom - box.height));
   });
 }
 
@@ -579,22 +582,39 @@ async function captureOverlayImage() {
     return;
   }
   const ctx = canvas.getContext('2d');
+  const boxes = [];
+  // Mask the source glyphs first, including any that would show through a
+  // rounded corner or behind a label moved down to avoid another line.
   for (const item of items) {
     if (!item.bbox) continue;
-    const x = item.bbox.x0 * canvas.width;
-    const y = item.bbox.y0 * canvas.height;
-    const width = Math.max(120, (item.bbox.x1 - item.bbox.x0) * canvas.width);
-    const fontSize = Math.max(24, Math.min(54, (item.bbox.y1 - item.bbox.y0) * canvas.height * .72));
-    ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
-    const lines = wrapText(ctx, item.target, Math.min(canvas.width - x - 16, width * 1.35));
-    const boxWidth = Math.min(canvas.width - x - 8, Math.max(width, ...lines.map((line) => ctx.measureText(line).width + 24)));
-    const boxHeight = lines.length * fontSize * 1.3 + 16;
-    ctx.fillStyle = 'rgba(2,6,23,.82)';
+    const { x0, y0, x1, y1 } = item.bbox;
+    const left = x0 * canvas.width, top = y0 * canvas.height;
+    const w = (x1 - x0) * canvas.width, h = (y1 - y0) * canvas.height;
+    const fontSize = Math.max(22, Math.min(54, h * .92));
+    const pad = Math.ceil(fontSize * .34);
+    const font = `700 ${fontSize}px system-ui, sans-serif`;
+    ctx.font = font;
+    const limit = Math.max(1, Math.min(canvas.width - pad * 2, Math.max(180, w * 1.65)));
+    const lines = wrapText(ctx, item.target, limit);
+    const width = Math.min(canvas.width, Math.max(w, ...lines.map(line => ctx.measureText(line).width)) + pad * 2);
+    const height = Math.max(h, lines.length * fontSize * 1.23) + pad * 2;
+    const x = Math.max(0, Math.min(left - pad, canvas.width - width));
+    boxes.push({ x, y: top - pad, width, height, font, fontSize, pad, lines });
+    ctx.fillStyle = '#12212c';
+    ctx.fillRect(left - 2, top - 2, w + 4, h + 4);
+  }
+  boxes.sort((a, b) => a.y - b.y);
+  separateLabels(boxes, canvas.height);
+  ctx.textBaseline = 'middle';
+  for (const { x, y, width, height, font, fontSize, pad, lines } of boxes) {
+    ctx.fillStyle = '#12212c';
     ctx.beginPath();
-    ctx.roundRect(x, y, boxWidth, boxHeight, 12);
+    if (ctx.roundRect) ctx.roundRect(x, y, width, height, pad);
+    else ctx.rect(x, y, width, height);
     ctx.fill();
+    ctx.font = font;
     ctx.fillStyle = '#fff';
-    lines.forEach((line, i) => ctx.fillText(line, x + 12, y + 10 + fontSize * (i + .82)));
+    lines.forEach((line, i) => ctx.fillText(line, x + pad, y + pad + (i + .5) * fontSize * 1.23));
   }
   const blob = await canvasToBlob(canvas, 'image/png');
   if (ctxJob.signal.aborted) return;
@@ -841,10 +861,11 @@ window.addEventListener('unhandledrejection', event => {
 if ('serviceWorker' in navigator) {
   // First install also fires controllerchange. Don't interrupt a first-use
   // model download or the browser's camera permission prompt with a reload.
-  const upgrading = !!navigator.serviceWorker.controller;
+  let controlled = !!navigator.serviceWorker.controller;
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (upgrading && !reloading) { reloading = true; location.reload(); }
+    if (controlled && !reloading) { reloading = true; location.reload(); }
+    controlled = true;
   });
   navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
     .then(() => navigator.serviceWorker.ready)
