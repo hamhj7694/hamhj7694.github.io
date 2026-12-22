@@ -1,4 +1,4 @@
-const CACHE = 'offline-camera-translator-v9-private-ocr';
+const CACHE = 'offline-camera-translator-v9-1-private-ocr';
 const MODELS = 'offline-camera-translator-models-v1';
 const APP_SHELL = [
   './', './index.html', './styles.css', './startup.js', './app.js', './engines.js', './asset-worker.js', './ocr-worker.js', './assets.js', './vision.js', './document.js', './correction.js', './exports.js',

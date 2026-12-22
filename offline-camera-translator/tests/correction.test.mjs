@@ -1,3 +1,4 @@
+import { suspectReading } from '../vision.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -167,4 +168,21 @@ test('no automatic history writes or external sharing in the reader', async () =
     /saveHistory|fetch\(/
   );
   assert.doesNotMatch(await load('exports.js'), /navigator\.share|fetch\(/);
+});
+
+test('a wrong alphabet and a few repeated fragments cannot confirm each other', () => {
+  const ko = '네리 10<665 1 비6 입390106.\n이기메이) 400 51×\n090 6[6「10「1ㅠ66.';
+  const en = 'Rs LMI ESL\nEME2 UE\nI= d\nOo of\nLC}.';
+  assert.equal(suspectReading(ko, [line('이기메이) 400 51×', 41)], 'kor'), true);
+  assert.equal(suspectReading(en, [line('I= d', 37), line('Oo of', 54)], 'eng'), true);
+  const broken = 'Q\n2 2\n—o Lt\nM7t Z&LIC\nEME2 UE\nI= d\nOoo oo\nLIC}.';
+  assert.equal(
+    suspectReading(broken, [line('—o Lt', 38), line('EME2 UE', 27), line('I= d', 42), line('Ooo oo', 26)], 'eng'),
+    true
+  );
+  assert.equal(suspectReading('EXIT', [line('EXIT', 43)], 'eng'), false);
+  assert.equal(suspectReading('5월 23일', [line('5월 23일', 42)], 'kor'), false);
+  assert.equal(suspectReading('Pay $100.', [line('Pay $100.', 41)], 'eng'), false);
+  assert.equal(suspectReading('A = 25', [line('A = 25', 90)], 'eng'), false);
+  assert.equal(suspectReading('', [], 'eng'), false);
 });

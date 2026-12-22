@@ -120,12 +120,37 @@ function readingOrder(lines) {
     .slice(0, 60);
 }
 
+// A wrong language can repeatedly produce the same few low-scoring
+// fragments. Inspect the full reading before treating repetition as evidence.
+export function suspectReading(raw, lines, lang) {
+  const text = raw.trim().normalize('NFKC');
+  const letters = lang === 'eng' ? /[a-z]/gi : /[가-힣]/g;
+  if (!text || text.replace(/\s/g, '').length < 3) return false;
+  if (!lines.length) return true;
+  if (lines.some((l) => l.confidence >= 60 && (l.source.match(letters)?.length || 0) >= 1)) return false;
+  const compact = text.replace(/\s/g, '');
+  const words = lang === 'eng' ? /[a-z]{3,}/i : /[가-힣]{2,}/;
+  const retained = lines.reduce((n, l) => n + l.source.replace(/\s/g, '').length, 0);
+  const fragments = text.split(/\n+/).filter((t) => t.trim()).length;
+  const unusual = /[\\|+=\[\]{}×<>ㄱ-ㅎㅏ-ㅣ]/.test(text);
+  return (
+    (fragments >= 2 && retained < compact.length * 0.48) ||
+    (fragments >= 3 && unusual && lines.every((l) => l.confidence < 55)) ||
+    (unusual && !lines.some((l) => words.test(l.source))) ||
+    ((compact.match(letters)?.length || 0) < compact.length * 0.45 && unusual)
+  );
+}
+
 async function read(engine, canvas, rect, mode, ctx) {
   ctx.signal.throwIfAborted();
   const started = performance.now();
   const data = await engine.recognize(canvas, mode, ctx.signal);
   ctx.signal.throwIfAborted();
-  const lines = normalize(data, canvas, rect);
+  let lines = normalize(data, canvas, rect);
+  if (suspectReading(data.text || '', lines, engine.lang)) {
+    ctx.suspect = true;
+    lines = [];
+  }
   ctx.record(data, lines, canvas, Math.round(performance.now() - started));
   return lines;
 }
@@ -135,13 +160,14 @@ async function read(engine, canvas, rect, mode, ctx) {
 const strips = [0.28, 0, 0.56].map((y) => ({ x: 0, y, w: 1, h: 0.44 }));
 
 export async function scanLive(engine, canvas, misses, ctx, tiny = false) {
+  ctx.suspect = false;
   const sparse = engine.lang === 'kor' ? 6 : 11;
   const frame = tiny
     ? enlarged(canvas, FULL, 2240, 2400000, true)
     : enlarged(canvas, FULL, 1660, 1450000, misses % 2 === 1);
   const alternate = sparse === 6 ? 11 : 6;
   const lines = await read(engine, frame, FULL, misses % 3 === 2 ? alternate : sparse, ctx);
-  if (lines.length) return lines;
+  if (lines.length || (ctx.suspect && !misses)) return lines;
   const rect = strips[misses % strips.length];
   const tile = enlarged(canvas, rect, 1640, 1500000, true);
   return read(engine, tile, rect, 6, ctx);

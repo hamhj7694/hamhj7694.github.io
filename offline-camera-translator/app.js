@@ -4,7 +4,7 @@ import { canvasToBlob, imageToCanvas, visibleVideoCanvas, videoCrop, frameChange
 import { ScanDocument, photoUnits } from './document.js';
 import { installExports, wrapText } from './exports.js';
 
-const VERSION = 'v9-private-ocr';
+const VERSION = 'v9-1-private-ocr';
 const documents = new Map();
 let readingDoc = null, parallel = false, typeSize = 16;
 try { typeSize = Number(localStorage.getItem('camera-reader-font')) || 16; } catch {}
@@ -669,29 +669,36 @@ function scheduleLiveScan(delay = 240) {
 }
 
 async function checkOtherLanguage(frame, ctx) {
-  // Never switch on a stray character or download a second *translation*
-  // model on an empty frame. An explicit direction choice takes priority.
-  if (workingDocument()?.pairs.length || manualDirection || autoChecking || misses < 3 || Date.now() - lastAutoCheck < 30000) return;
+  // Check only installed models. Never override an explicit direction,
+  // a confirmed document, or a newer camera / photo request.
+  const photo = ctx.kind === 'photo';
+  const valid = () => !ctx.signal.aborted && (photo || (scanning(ctx) && !workingDocument()?.pairs.length));
+  if (manualDirection || ctx.cacheOnly || autoChecking || !valid()) return false;
+  if (!photo && ((!ctx.suspect && misses < 3) || Date.now() - lastAutoCheck < 15000)) return false;
   autoChecking = true;
   lastAutoCheck = Date.now();
   const other = new LocalEngine(direction === 'en-ko' ? 'ko-en' : 'en-ko', log);
+  const local = { ...ctx, report() {}, install: false };
   try {
-    log('반대 방향 글자 확인 중');
-    await other.prepareOcr({ ...ctx, report() {} });
+    log('저장된 반대 방향 모델 확인 중');
+    setLiveStatus('글자와 번역 방향을 확인하는 중…', 'busy');
+    await other.prepareOcr(local);
     const data = await other.recognize(frame, other.lang === 'kor' ? 6 : 11, ctx.signal);
     const chars = data.text.match(other.lang === 'kor' ? /[가-힣]/g : /[a-z]/gi);
-    if (chars?.length >= 3 && data.confidence >= 65 && misses >= 3 && scanning(ctx)) {
-      await other.prepareTranslation({ ...ctx, report() {}, install: false });
-      if (!scanning(ctx) || workingDocument()?.pairs.length || misses < 3) return;
-      engine.dispose();
-      engine = other;
-      direction = other.direction;
-      updateDirection();
-      log('방향 자동 변경 · ' + direction);
-      startCamera(true);
-    }
+    if (!valid() || !(chars?.length >= 3 && data.confidence >= 65)) return false;
+    await other.prepareTranslation(local);
+    if (!valid()) return false;
+    engine.dispose();
+    engine = other;
+    direction = other.direction;
+    updateDirection();
+    log('방향 자동 변경 · ' + direction);
+    if (photo) void processImage(currentImageBlob, true);
+    else void startCamera(true);
+    return true;
   } catch (e) {
-    if (!ctx.signal.aborted) log('반대 방향 확인 실패 · ' + errorText(e));
+    if (!ctx.signal.aborted) log('반대 방향 확인 생략 · ' + errorText(e));
+    return false;
   } finally {
     autoChecking = false;
     if (other !== engine) other.dispose();
@@ -716,8 +723,10 @@ async function liveScan(ctx) {
       if (doc.pairs.length) {
         if (misses >= 2) setLiveStatus('누적 내용 유지 중 · 이어서 비춰 주세요');
       } else {
-        setLiveStatus('글자를 찾는 중 · 원문을 가까이 비춰 주세요', 'busy');
-        void checkOtherLanguage(frame, ctx);
+        if (await checkOtherLanguage(frame, ctx) || !scanning(ctx)) return;
+        setLiveStatus(ctx.suspect
+          ? '왼쪽 위에서 번역 방향을 확인해 주세요'
+          : '글자를 찾는 중 · 원문을 가까이 비춰 주세요', 'busy');
       }
       return;
     }
@@ -762,9 +771,10 @@ async function liveScan(ctx) {
   }
 }
 
-async function processImage(blob) {
+async function processImage(blob, cacheOnly = false) {
   if (!blob) return;
-  const ctx = beginJob();
+  const ctx = beginJob('photo');
+  ctx.cacheOnly = cacheOnly;
   releaseCamera();
   clearPhoto();
   clearResults();
@@ -787,6 +797,10 @@ async function processImage(blob) {
     const canvas = await bounded(imageToCanvas(blob), 15000, '사진 열기', ctx.signal);
     const lines = await scanPhoto(engine, canvas, ctx);
     ctx.signal.throwIfAborted();
+    if (ctx.suspect && !lines.some(l => l.confidence >= 60)) {
+      if (await checkOtherLanguage(canvas, ctx)) return;
+      ctx.signal.throwIfAborted();
+    }
     if (!lines.length) {
       ready();
       setLiveStatus('글자가 안 보여요 · 방향을 바꾸거나 더 가까이 촬영해 주세요', 'error');
