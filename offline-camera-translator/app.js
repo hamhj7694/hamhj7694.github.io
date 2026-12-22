@@ -90,7 +90,7 @@ async function startCamera() {
   try {
     setProgress('카메라를 여는 중…');
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } },
       audio: false
     });
     els.video.srcObject = stream;
@@ -182,8 +182,8 @@ function normalizeOcrLines(data, width, height) {
     .slice(0, 40);
 }
 
-async function runOcrDetailed(input, { quiet = false } = {}) {
-  const { ocr } = langs();
+async function runOcrDetailed(input, { quiet = false, ocrLang = null } = {}) {
+  const ocr = ocrLang || langs().ocr;
   if (!quiet) setProgress('OCR 모델을 준비하는 중…', .05);
   const worker = await getOcrWorker(ocr);
   const canvas = input instanceof HTMLCanvasElement ? input : await imageToCanvas(input);
@@ -491,7 +491,7 @@ function visibleVideoCanvas(maxSide = 1600, preprocess = true) {
   else cropHeight = videoWidth / frameAspect;
   const cropX = (videoWidth - cropWidth) / 2;
   const cropY = (videoHeight - cropHeight) / 2;
-  const scale = Math.min(1, maxSide / Math.max(cropWidth, cropHeight));
+  const scale = preprocess ? Math.min(2, Math.max(1, 864 / cropWidth), 1920 / cropHeight) : Math.min(1, maxSide / Math.max(cropWidth, cropHeight));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(cropWidth * scale));
   canvas.height = Math.max(1, Math.round(cropHeight * scale));
@@ -515,7 +515,28 @@ async function liveScan() {
   try {
     setLiveStatus('글자 읽는 중… (방향: ' + els.sourceLabel.textContent + ' → ' + els.targetLabel.textContent + ')');
     const canvas = visibleVideoCanvas(1600, true);
-    const result = await runOcrDetailed(canvas, { quiet: true });
+    let result = await runOcrDetailed(canvas, { quiet: true });
+    if (generation !== scanGeneration || previewMode || !stream) return;
+    if (!result.lines.length) {
+      setLiveStatus('원본 그대로 다시 읽는 중…');
+      result = await runOcrDetailed(visibleVideoCanvas(1600, false), { quiet: true });
+      if (generation !== scanGeneration || previewMode || !stream) return;
+    }
+    if (!result.lines.length) {
+      const otherLang = direction === 'en-ko' ? 'kor' : 'eng';
+      setLiveStatus(direction === 'en-ko' ? '한국어 글자인지 확인 중…' : '영어 글자인지 확인 중…');
+      const other = await runOcrDetailed(canvas, { quiet: true, ocrLang: otherLang });
+      if (generation !== scanGeneration || previewMode || !stream) return;
+      if (other.lines.length) {
+        direction = direction === 'en-ko' ? 'ko-en' : 'en-ko';
+        localStorage.setItem('offlineTranslatorDirection', direction);
+        translationCache.clear();
+        lastLiveSignature = '';
+        updateDirection();
+        result = other;
+        setLiveStatus('방향을 ' + els.sourceLabel.textContent + ' → ' + els.targetLabel.textContent + '로 바꿨어요');
+      }
+    }
     if (generation !== scanGeneration || previewMode || !stream) return;
     const signature = result.lines.map((line) => line.source).join('|');
     if (!result.lines.length) {

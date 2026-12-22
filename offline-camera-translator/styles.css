@@ -65,3 +65,5 @@ h2 { margin:0; font-size:21px; }
 footer { color:var(--muted); font-size:13px; line-height:1.6; text-align:center; padding:18px 14px 30px; }
 @media (min-width:760px) { .result-sheet { left:50%; right:auto; width:min(680px,100%); transform:translateX(-50%); } }
 [hidden] { display:none !important; }
+
+.text-view-button { min-width:104px; height:56px; padding:0 18px; border:1px solid rgba(255,255,255,.45); border-radius:999px; background:rgba(2,6,23,.72); color:#fff; font-size:16px; font-weight:850; backdrop-filter:blur(10px); }
