@@ -150,6 +150,11 @@ function extractPerson(text) {
 }
 
 const ScheduleParser = {
+  isImportant(text, occasion, activities) {
+    return IMPORTANT_KEYWORDS.some((w) => text?.includes(w))
+      || activities.some((a) => ACTIVITY_RULES[a]?.important)
+      || ['interview', 'family', 'blind', 'date'].includes(occasion);
+  },
   /* 하루 자연어 → 구조화 결과 */
   parseDay(text, dateIso) {
     const t = String(text || '').trim();
@@ -164,14 +169,12 @@ const ScheduleParser = {
     result.person = extractPerson(t);
     result.place = PLACE_KEYWORDS.find((p) => t.includes(p)) || '';
     result.placeQuery = extractPlaceQuery(t, result.place);
-    result.important = IMPORTANT_KEYWORDS.some((w) => t.includes(w))
-      || result.activities.some((a) => ACTIVITY_RULES[a] && ACTIVITY_RULES[a].important)
-      || (result.occasion && ['interview', 'family', 'blind', 'date'].includes(result.occasion));
+    result.important = this.isImportant(t, result.occasion, result.activities);
     // 태그 구성 (사용자 확인·수정용)
     if (result.occasion) result.tags.push({ type: 'occasion', label: (typeof occasionById === 'function' ? occasionById(result.occasion).label : result.occasion) });
     if (result.important) result.tags.push({ type: 'important', label: '중요한 날' });
     if (result.person) result.tags.push({ type: 'person', label: '만나는 사람: ' + result.person });
-    if (result.place) result.tags.push({ type: 'place', label: '장소: ' + result.place });
+    if (result.placeQuery || result.place) result.tags.push({ type: 'place', label: '장소: ' + (result.placeQuery || result.place) });
     result.activities.forEach((a) => result.tags.push({ type: 'activity:' + a, label: ACTIVITY_RULES[a].label }));
     result.course = extractCourse(t);
     if (result.course.length >= 2) {
@@ -194,7 +197,7 @@ const ScheduleParser = {
     for (const seg of segments) {
       let targets = [];
       let rest = seg;
-      const range = seg.match(/([월화수목금토일])\s*[~\-–]\s*([월화수목금토일])/);
+      const range = seg.match(/([월화수목금토일])(?:요일)?\s*[~\-–]\s*([월화수목금토일])(?:요일)?/);
       const md = seg.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/) || seg.match(/(\d{1,2})\/(\d{1,2})/);
       if (range) {
         let a = DOW_NAMES[range[1]], b = DOW_NAMES[range[2]];
@@ -220,7 +223,7 @@ const ScheduleParser = {
         targets = found ? [found] : [];
         rest = seg.replace(md[0], '').trim();
       } else {
-        const dowMatch = seg.match(/([월화수목금토일])요일/);
+        const dowMatch = seg.match(/([월화수목금토일])요일/) || seg.match(/^([월화수목금토일])(?=\s)/);
         if (dowMatch) {
           targets = [byDow[DOW_NAMES[dowMatch[1]]]].filter(Boolean);
           rest = seg.replace(dowMatch[0], '').replace(/^(에는|은|에)\s*/, '').trim();
