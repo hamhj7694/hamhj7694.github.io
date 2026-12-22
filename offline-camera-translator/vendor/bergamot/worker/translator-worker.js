@@ -240,12 +240,14 @@ class BergamotTranslatorWorker {
     loadModule() {
         return new Promise(async (resolve, reject) => {
             try {
-                const response = await self.fetch('https://unpkg.com/@browsermt/bergamot-translator@0.4.9/worker/bergamot-translator-worker.wasm');
+                // The app downloads, caches and transfers this versioned asset.
+                const binary = this.options.wasmBinary;
+                delete this.options.wasmBinary;
 
                 Object.assign(Module, {
                     instantiateWasm: (info, accept) => {
                         try {
-                            WebAssembly.instantiateStreaming(response, {
+                            WebAssembly.instantiate(binary, {
                                 ...info,
                                 'wasm_gemm': this.options.useNativeIntGemm
                                     ? this.linkNativeIntGemm(info)
