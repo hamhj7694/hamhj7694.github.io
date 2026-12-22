@@ -1,7 +1,7 @@
-const CACHE = 'offline-camera-translator-v7-ready-capture';
+const CACHE = 'offline-camera-translator-v8-document';
 const MODELS = 'offline-camera-translator-models-v1';
 const APP_SHELL = [
-  './', './index.html', './styles.css', './startup.js', './app.js', './engines.js', './vision.js',
+  './', './index.html', './styles.css', './startup.js', './app.js', './engines.js', './vision.js', './document.js', './exports.js',
   './manifest.webmanifest', './icons/icon.svg',
   './vendor/tesseract/tesseract.esm.min.js', './vendor/tesseract/worker.min.js',
   './vendor/tesseract/core/tesseract-core-lstm.wasm.js',

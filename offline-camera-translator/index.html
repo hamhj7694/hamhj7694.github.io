@@ -41,9 +41,11 @@
 
         <div id="liveStatus" class="live-status" role="status" aria-live="polite">카메라 대기 중</div>
 
+        <button id="overlayToggle" class="chip-button" type="button" aria-pressed="true" hidden>원본 보기</button>
+
         <div class="stage-bottom">
           <div class="mode-picker" role="group" aria-label="번역 방식">
-            <button id="liveMode" type="button" aria-pressed="true">실시간</button>
+            <button id="liveMode" type="button" aria-pressed="true">실시간 누적</button>
             <button id="photoMode" type="button" aria-pressed="false">촬영 후 번역</button>
           </div>
           <div class="shutter-row">
@@ -57,7 +59,7 @@
             <button id="captureButton" class="capture-button" type="button" aria-label="촬영해서 이미지 다운로드" disabled>
               <span id="shutterLabel">PNG 저장</span>
             </button>
-            <button id="textButton" class="text-view-button" type="button">번역문 보기</button>
+            <button id="textButton" class="text-view-button" type="button" hidden>번역본 보기</button>
           </div>
           <div class="stage-subactions">
             <button id="cameraButton" type="button">카메라 켜기</button>
@@ -91,31 +93,53 @@
     <p id="progressText" class="progress" role="status" aria-live="polite"></p>
     <div class="progress-track" aria-hidden="true"><div id="progressBar"></div></div>
 
-    <section id="resultCard" class="result-sheet" hidden aria-label="원문과 번역문">
-      <div class="sheet-handle" aria-hidden="true"></div>
-      <div class="result-head">
-        <div>
-          <h2>원문 ↔ 번역문</h2>
-          <p class="sheet-note">누른 문장의 번역 위치도 함께 표시돼요.</p>
+    <section id="resultCard" class="result-sheet" hidden aria-labelledby="resultTitle">
+      <header class="reader-bar">
+        <div class="reader-header">
+          <h2 id="resultTitle">번역본</h2>
+          <button id="newDocument" type="button" hidden>새 문서</button>
+          <button id="closeResultButton" type="button">닫기</button>
         </div>
-        <button id="closeResultButton" class="icon-button" type="button">닫기</button>
+        <div class="reader-options">
+          <button id="showSources" type="button" aria-pressed="false">원문 함께 보기</button>
+          <div class="text-size" role="group" aria-label="글자 크기">
+            <button id="smallerText" type="button" aria-label="글자 작게">가−</button>
+            <button id="largerText" type="button" aria-label="글자 크게">가+</button>
+          </div>
+          <button id="exportButton" type="button">복사 · 저장</button>
+        </div>
+      </header>
+      <div id="readerBody" tabindex="0" aria-label="번역 본문">
+        <p class="reading-meta" id="readingMeta"></p>
+        <div id="pairsResult" class="pairs"></div>
+        <p id="engineLabel" class="engine-label"></p>
+        <details class="original-details">
+          <summary>원문 수정해서 다시 번역</summary>
+          <textarea spellcheck="false" autocorrect="off" id="originalEditor" rows="6" aria-label="OCR 원문 수정"></textarea>
+          <button id="retranslateButton" class="secondary-button wide" type="button">수정한 원문 다시 번역</button>
+        </details>
       </div>
-      <span id="engineLabel" class="engine-label"></span>
-      <div id="pairsResult" class="pairs"></div>
-      <details class="original-details">
-        <summary>원문 수정해서 다시 번역</summary>
-        <textarea spellcheck="false" autocorrect="off" id="originalEditor" rows="6" aria-label="OCR 원문 수정"></textarea>
-        <button id="retranslateButton" class="secondary-button wide" type="button">수정한 원문 다시 번역</button>
-      </details>
+    </section>
+    <dialog id="exportCard" class="export-dialog" aria-labelledby="exportTitle">
+      <div class="result-head">
+        <h2 id="exportTitle">복사 · 저장</h2>
+        <button id="closeExport" class="icon-button" type="button">닫기</button>
+      </div>
       <div class="export-grid">
         <button id="copyTranslationButton" type="button">번역 전체 복사</button>
         <button id="copyOriginalButton" type="button">원문 전체 복사</button>
         <button id="downloadTxtButton" type="button">TXT 저장</button>
-        <button id="downloadPngButton" type="button">번역 PNG 저장</button>
-        <button id="downloadOriginalPngButton" type="button">원본+번역 PNG</button>
         <button id="shareButton" type="button">공유</button>
+        <button id="downloadPngButton" type="button">번역 PNG 저장</button>
+        <button id="downloadOriginalPngButton" type="button">원문+번역 PNG</button>
       </div>
-    </section>
+      <div id="pageOptions" hidden>
+        <label for="pngPage">긴 문서 이미지 나눠 저장</label>
+        <select id="pngPage" aria-label="PNG 페이지"></select>
+        <button id="savePage" class="primary-button wide" type="button">선택한 페이지 저장</button>
+      </div>
+      <p id="exportFeedback" role="status"></p>
+    </dialog>
 
     <section id="historyCard" class="panel" hidden>
       <div class="result-head">

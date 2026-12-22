@@ -1,7 +1,13 @@
 import { LocalEngine, bounded, errorText } from './engines.js';
 import { canvasToBlob, imageToCanvas, visibleVideoCanvas, videoCrop, scanLive, scanPhoto } from './vision.js';
 
-const VERSION = 'v7-ready-capture';
+import { ScanDocument, photoUnits } from './document.js';
+import { installExports, wrapText } from './exports.js';
+
+const VERSION = 'v8-document';
+const documents = new Map();
+let readingDoc = null, parallel = false, typeSize = 16;
+try { typeSize = Number(localStorage.getItem('camera-reader-font')) || 16; } catch {}
 const $ = (id) => document.getElementById(id);
 const els = {
   directionButton: $('directionButton'), sourceLabel: $('sourceLabel'), targetLabel: $('targetLabel'),
@@ -43,6 +49,7 @@ function showDiagnostics() {
     'OCR 입력  ' + stats.input,
     '번역  ' + (engine.translator?.name || '준비 전'),
     '앱 캐시  ' + stats.sw,
+    '누적  ' + (readingDoc ? readingDoc.pairs.length + '문장 · ' + readingDoc.scan.sections.length + '구간' : '—'),
     '', '최근 OCR 원문 (필터 전)', stats.raw || '인식한 글자 없음',
     '', '번역 대상', stats.recognized || '없음', '', '최근 단계 및 오류', ...logs
   ].join('\n');
@@ -105,11 +112,12 @@ function controls() {
   els.cameraButton.disabled = preparing && !previewMode;
   els.captureButton.disabled = preparing || (!previewMode && !stream);
   els.prepareButton.disabled = preparing;
+  $('overlayToggle').hidden = !previewMode || !liveItems.length || preparing;
   const shoot = mode === 'photo' && !previewMode;
   const rescan = previewMode && !liveItems.length && !preparing;
   els.captureButton.dataset.action = shoot ? 'shoot' : rescan ? 'rescan' : 'save';
-  $('shutterLabel').textContent = shoot ? '촬영' : rescan ? '다시 인식' : 'PNG 저장';
-  els.captureButton.setAttribute('aria-label', shoot ? '촬영 후 번역하기' : rescan ? '사진 다시 인식' : '번역 이미지 PNG 다운로드');
+  $('shutterLabel').textContent = shoot ? '촬영' : rescan ? '다시 인식' : previewMode && !els.overlayLayer.hidden ? '번역 PNG' : '사진 저장';
+  els.captureButton.setAttribute('aria-label', shoot ? '촬영 후 번역하기' : rescan ? '사진 다시 인식' : previewMode && !els.overlayLayer.hidden ? '번역 이미지 PNG 다운로드' : '현재 사진 PNG 다운로드');
 }
 
 function waiting(title = '카메라 대기 중') {
@@ -166,6 +174,9 @@ function clearPhoto() {
   els.video.hidden = false;
 }
 function clearResults() {
+  readingDoc = null;
+  els.pairsResult.replaceChildren();
+  els.originalEditor.value = '';
   clearOverlay();
   currentEngine = '';
   setCurrentFromItems([]);
@@ -243,7 +254,9 @@ async function startCamera() {
     misses = 0;
     log('카메라 연결 · ' + stats.video);
     if (mode === 'live') {
-      setProgress('실시간 번역 준비 완료 · 글자를 비춰 주세요', 1);
+      const doc = openDocument();
+      showDocument(doc);
+      setProgress(doc.pairs.length ? '이어서 스캔 · ' + doc.pairs.length + '문장' : '실시간 누적 · 원문을 천천히 비춰 주세요', 1);
       scheduleLiveScan(200);
     } else setProgress('촬영 준비 완료 · 촬영을 누르면 번역해요', 1);
   } catch (e) {
@@ -252,6 +265,7 @@ async function startCamera() {
   }
 }
 function switchMode(next) {
+  if (mode === next && stream && !previewMode) return;
   mode = next;
   controls();
   if (preparing && activeJob.kind === 'camera') return;
@@ -277,7 +291,19 @@ function makePairs(original, translated) {
   return [{ source: original, target: translated, bbox: null }];
 }
 
+$('overlayToggle').onclick = () => {
+  els.overlayLayer.hidden = !els.overlayLayer.hidden;
+  $('overlayToggle').setAttribute('aria-pressed', String(!els.overlayLayer.hidden));
+  $('overlayToggle').textContent = els.overlayLayer.hidden ? '번역 보기' : '원본 보기';
+  if (!els.overlayLayer.hidden && imageSize) renderOverlay(liveItems, imageSize.width, imageSize.height);
+  controls();
+};
+
 function clearOverlay() {
+  els.overlayLayer.hidden = false;
+  $('overlayToggle').hidden = true;
+  $('overlayToggle').textContent = '원본 보기';
+  $('overlayToggle').setAttribute('aria-pressed', 'true');
   liveItems = [];
   selectedIndex = -1;
   els.overlayLayer.replaceChildren();
@@ -313,9 +339,12 @@ function renderOverlay(items, sourceWidth, sourceHeight) {
       const left = Math.max(1, Math.min(80, point.left));
       button.style.left = left + '%';
       button.style.top = Math.max(1, Math.min(95, point.top)) + '%';
-      button.style.minWidth = Math.min(99 - left, boxWidth + 1.2) + '%';
+      button.style.minWidth = Math.min(99 - left, boxWidth + 2.5) + '%';
       button.style.maxWidth = (99 - left) + '%';
-      button.style.fontSize = Math.max(13, Math.min(26, els.frame.clientHeight * boxHeight / 100 * .86)) + 'px';
+      // A multi-line translation uses a larger region, not a larger font.
+      const rowHeight = (item.lineHeight || item.bbox.y1 - item.bbox.y0) * point.height;
+      button.style.fontSize = Math.max(11, Math.min(16, els.frame.clientHeight * rowHeight / 100 * .88)) + 'px';
+      button.style.minHeight = Math.max(14, els.frame.clientHeight * boxHeight / 100 + 4) + 'px';
     } else {
       button.style.left = '4%';
       button.style.top = `${12 + index * 7}%`;
@@ -345,49 +374,204 @@ function separateLabels(boxes, bottom) {
   });
 }
 
+// Keep a separate working document per translation direction. A photo, a
+// history entry or a text paste can be viewed without destroying either scan.
+function workingDocument() {
+  return documents.get(direction);
+}
+function openDocument() {
+  if (!workingDocument())
+    documents.set(direction, {
+      id: crypto.randomUUID(),
+      scan: new ScanDocument(engine.lang),
+      edits: new Map(),
+      pairs: [],
+      raw: [],
+      revision: 0,
+      scroll: 0
+    });
+  return workingDocument();
+}
+function showDocument(doc) {
+  readingDoc = doc;
+  currentEngine = doc.engine || '';
+  selectedIndex = -1;
+  setCurrentFromItems(doc.pairs);
+}
+
+function syncResultButton() {
+  const button = els.textButton;
+  button.hidden = !currentPairs.length;
+  if (button.hidden) return;
+  const count = readingDoc ? currentPairs.length + '문장' : '';
+  button.textContent = '번역본 보기';
+  if (count) button.append(Object.assign(document.createElement('small'), { textContent: count }));
+  button.setAttribute('aria-label', '번역본 보기 ' + count);
+}
 function selectPair(index, openSheet = false) {
-  selectedIndex = index;
-  [...els.overlayLayer.children].forEach((label, i) => label.classList.toggle('selected', i === index));
-  [...els.pairsResult.children].forEach((pair, i) => pair.classList.toggle('selected', i === index));
-  if (openSheet) {
-    els.resultCard.hidden = false;
-    clearTimeout(liveTimer);
-    const pair = els.pairsResult.children[index];
-    if (pair) {
-      const top = pair.offsetTop - els.resultCard.scrollTop;
-      if (top < 90 || top + pair.offsetHeight > els.resultCard.clientHeight) {
-        els.resultCard.scrollTop = Math.max(0, pair.offsetTop - 100);
-      }
-    }
+  if (openSheet && els.resultCard.hidden) openReader();
+  selectedIndex = selectedIndex === index && !openSheet ? -1 : index;
+  [...els.overlayLayer.children].forEach((label, i) => label.classList.toggle('selected', i === selectedIndex));
+  for (const el of els.pairsResult.querySelectorAll('.pair.selected')) {
+    el.classList.remove('selected');
+    el.querySelector('.pair-target').setAttribute('aria-expanded', String(parallel));
+  }
+  const pair = $('pair-' + selectedIndex);
+  if (pair) {
+    pair.classList.add('selected');
+    pair.querySelector('.pair-target').setAttribute('aria-expanded', 'true');
+    pair.querySelector('.pair-target').scrollIntoView({ block: 'nearest' });
   }
 }
-
 function renderResult() {
-  els.originalEditor.value = currentOriginal;
+  const doc = readingDoc,
+    count = currentPairs.length;
+  $('newDocument').hidden = !doc;
+  $('resultTitle').textContent = doc ? '누적 번역본' : previewMode ? '사진 번역본' : '번역본';
+  $('closeResultButton').textContent = doc && stream ? '이어서 스캔' : '닫기';
+  const sections = currentPairs.filter(pair => pair.section).length + 1;
+  const info =
+    (doc ? count + '문장' : count + '개 항목') + ' · ' + currentTranslation.length.toLocaleString('ko-KR') + '자';
+  $('readingMeta').textContent =
+    info + (sections > 1 ? ' · 연결이 불확실한 구간은 점선으로 구분했어요.' : ' · 문장을 누르면 원문이 보여요.');
+  els.resultCard.classList.toggle('photo', previewMode);
   els.engineLabel.textContent = currentEngine;
-  els.pairsResult.replaceChildren(...currentPairs.map((pair, index) => {
-    const div = document.createElement('div');
-    div.className = `pair${index === selectedIndex ? ' selected' : ''}`;
-    const source = document.createElement('button');
-    source.type = 'button';
-    source.className = 'pair-source';
-    source.textContent = pair.source;
-    const target = document.createElement('button');
-    target.type = 'button';
-    target.className = 'pair-target';
-    target.textContent = pair.target;
-    source.addEventListener('click', () => selectPair(index, true));
-    target.addEventListener('click', () => selectPair(index, true));
-    div.append(source, target);
-    return div;
-  }));
+  els.originalEditor.value = currentPairs.map(x => x.source).join('\n');
+  const fragment = document.createDocumentFragment();
+  let paragraph;
+  currentPairs.forEach((pair, index) => {
+    if (!paragraph || pair.paragraph || pair.section || previewMode) {
+      paragraph = document.createElement('p');
+      if (pair.section) {
+        paragraph.className = 'separate';
+        paragraph.setAttribute('aria-label', '별도로 인식한 구간');
+      }
+      fragment.append(paragraph);
+    } else paragraph.append(' ');
+    const span = document.createElement('span');
+    span.id = 'pair-' + index;
+    span.className = 'pair' + (index === selectedIndex ? ' selected' : '');
+    for (const type of ['target', 'source']) {
+      // Inline elements wrap in normal prose, even across screen-width lines.
+      const part = document.createElement('span');
+      part.setAttribute('role', 'button');
+      part.tabIndex = 0;
+      part.className = 'pair-' + type;
+      part.textContent = pair[type];
+      if (type === 'target') part.setAttribute('aria-expanded', String(parallel || index === selectedIndex));
+      span.append(part);
+    }
+    paragraph.append(span);
+  });
+  els.pairsResult.replaceChildren(fragment);
 }
-
+function chooseSentence(e) {
+  const pair = e.target.closest('.pair');
+  if (!pair) return;
+  if (e.type === 'keydown') {
+    if (!['Enter', ' '].includes(e.key)) return;
+    e.preventDefault();
+  }
+  selectPair(Number(pair.id.slice(5)));
+}
+els.pairsResult.addEventListener('click', chooseSentence);
+els.pairsResult.addEventListener('keydown', chooseSentence);
+function changeSize(delta) {
+  typeSize = Math.min(23, Math.max(13, typeSize + delta));
+  els.resultCard.style.setProperty('--size', typeSize + 'px');
+  $('smallerText').disabled = typeSize === 13;
+  $('largerText').disabled = typeSize === 23;
+  try {
+    localStorage.setItem('camera-reader-font', String(typeSize));
+  } catch {}
+}
+$('smallerText').onclick = () => changeSize(-1);
+$('largerText').onclick = () => changeSize(1);
+changeSize(0);
+$('showSources').onclick = () => {
+  parallel = !parallel;
+  $('showSources').setAttribute('aria-pressed', String(parallel));
+  els.pairsResult.classList.toggle('parallel', parallel);
+  for (const part of els.pairsResult.querySelectorAll('.pair-target')) {
+    part.setAttribute('aria-expanded', String(parallel || part.parentElement.classList.contains('selected')));
+  }
+};
+function openReader() {
+  if (!currentPairs.length) return;
+  clearTimeout(liveTimer);
+  renderResult();
+  els.resultCard.hidden = false;
+  els.resultCard.querySelector('details').open = false;
+  $('readerBody').scrollTop = readingDoc?.scroll || 0;
+  if (selectedIndex >= 0) $('pair-' + selectedIndex)?.scrollIntoView({ block: 'nearest' });
+}
+function closeReader() {
+  if (readingDoc) readingDoc.scroll = $('readerBody').scrollTop;
+  els.resultCard.hidden = true;
+  scheduleLiveScan(200);
+}
+$('newDocument').onclick = async () => {
+  const previous = readingDoc;
+  if (!previous) return;
+  $('newDocument').disabled = true;
+  try {
+    await saveHistory();
+    if (previous !== readingDoc) return;
+    documents.delete(direction);
+    stopCamera();
+    mode = 'live';
+    idle('새 문서 준비', '이전 번역본은 기록에 저장했어요. 새 원문을 비춘 뒤 시작하세요.', startCamera);
+    els.placeholderCameraButton.textContent = '스캔 시작';
+  } catch (e) {
+    log('기록 저장 오류 · ' + errorText(e));
+    $('readingMeta').textContent = '기록 저장 실패 · TXT로 저장한 뒤 다시 시도해 주세요.';
+  } finally {
+    $('newDocument').disabled = false;
+  }
+};
 function setCurrentFromItems(items) {
   currentPairs = items;
-  currentOriginal = items.map((item) => item.source).join('\n');
-  currentTranslation = items.map((item) => item.target).join('\n');
-  renderResult();
+  const textFor = key =>
+    items
+      .map((p, i) => (!i ? '' : p.section || p.paragraph ? '\n\n' : p.paragraph === false ? ' ' : '\n') + p[key])
+      .join('');
+  currentOriginal = textFor('source');
+  currentTranslation = textFor('target');
+  syncResultButton();
+}
+function correctedUnits(doc, raw) {
+  return raw.flatMap(u => {
+    const edit = doc.edits.get(u.id);
+    if (!edit) return [u];
+    return edit.map((source, i) => ({ ...u, source, section: !i && u.section, paragraph: !i && u.paragraph }));
+  });
+}
+function applyCorrections(doc, items) {
+  // Keep OCR anchors intact so revisiting a manually corrected passage cannot
+  // add its old wording back as a second paragraph.
+  const raw = doc.raw;
+  doc.edits.clear();
+  let left = 0,
+    right = 0;
+  while (left < Math.min(raw.length, items.length) && raw[left].source === items[left].source) left++;
+  while (
+    right < Math.min(raw.length, items.length) - left &&
+    raw.at(-1 - right).source === items.at(-1 - right).source
+  )
+    right++;
+  if (left + right === raw.length && items.length > raw.length) {
+    if (left) left--;
+    else right--;
+  }
+  const last = raw.length - right;
+  for (let i = left; i < last; i++) {
+    const values = items
+      .slice(i, i === last - 1 ? items.length - right : Math.min(i + 1, items.length - right))
+      .map(t => t.source);
+    doc.edits.set(raw[i].id, values);
+  }
+  doc.pairs = correctedUnits(doc, raw).map((p, i) => ({ ...p, target: items[i].target }));
+  doc.engine = currentEngine;
 }
 
 async function translatedItems(lines, ctx) {
@@ -416,7 +600,7 @@ function scheduleLiveScan(delay = 650) {
 async function checkOtherLanguage(frame, ctx) {
   // Never switch on a stray character or download a second *translation*
   // model on an empty frame. An explicit direction choice takes priority.
-  if (manualDirection || autoChecking || misses < 3 || Date.now() - lastAutoCheck < 30000) return;
+  if (workingDocument()?.pairs.length || manualDirection || autoChecking || misses < 3 || Date.now() - lastAutoCheck < 30000) return;
   autoChecking = true;
   lastAutoCheck = Date.now();
   const other = new LocalEngine(direction === 'en-ko' ? 'ko-en' : 'en-ko', log);
@@ -448,33 +632,62 @@ async function liveScan(ctx) {
   try {
     if (els.video.paused) await bounded(els.video.play(), 10000, '영상 재개', ctx.signal);
     recordVideoSize();
-    if (!liveItems.length && !misses) setLiveStatus('실시간 · 글자 읽는 중…', 'busy');
+    const doc = openDocument();
     const frame = visibleVideoCanvas(els.video, els.frame, 2240);
     stats.raw = '';
-    const tiny = liveItems.some(({ bbox }) => bbox && (bbox.y1 - bbox.y0) * frame.height < 14);
-    const lines = await scanLive(engine, frame, misses, ctx, tiny);
+    const lines = await scanLive(engine, frame, misses, ctx, doc.tiny);
     if (!scanning(ctx)) return;
     if (!lines.length) {
+      doc.scan.pending = [];
       misses++;
-      if (misses >= 2 && liveItems.length) clearResults();
-      if (!liveItems.length) {
-        setLiveStatus('글자를 찾는 중 · 가까이 비추거나 촬영해 주세요', 'busy');
-        // An optional language-pack download must not block the next frame.
+      if (doc.pairs.length) {
+        if (misses >= 2) setLiveStatus('누적 내용 유지 중 · 이어서 비춰 주세요');
+      } else {
+        setLiveStatus('글자를 찾는 중 · 원문을 가까이 비춰 주세요', 'busy');
         void checkOtherLanguage(frame, ctx);
       }
       return;
     }
     misses = 0;
+    doc.tiny = lines.some(({ bbox: b }) => b && (b.y1 - b.y0) * frame.height < 14);
+    const result = doc.scan.ingest(lines);
+    stats.recognized = lines
+      .map(l => l.source)
+      .join('\n')
+      .slice(0, 450);
+    if (doc.scan.revision === doc.revision) {
+      if (result === 'pending') setLiveStatus('글자를 다시 확인하는 중…', 'busy');
+      else if (doc.pairs.length) setLiveStatus('이미 읽은 부분 · ' + doc.pairs.length + '문장 유지');
+      return;
+    }
     stage = '실시간 번역 실패';
-    if (lines.some(line => !engine.cache.has(line.source))) setLiveStatus(`글자 ${lines.length}줄 인식 · 번역 중…`, 'busy');
-    const items = await translatedItems(lines, ctx);
-    if (!scanning(ctx)) return;
-    // Recalculate the positions even when the words are cached and only
-    // the camera has moved.
-    display(items, frame);
-    setLiveStatus(`실시간 번역 · ${items.length}줄`);
-  } catch (e) { fail(ctx, stage, e, startCamera); }
-  finally {
+    const raw = doc.scan.units();
+    const units = correctedUnits(doc, raw);
+    // A large document can outlive the engine's bounded phrase cache.
+    // Reuse its own settled translations and submit only changed sentences.
+    const known = new Map(doc.pairs.map(p => [p.source, p.target]));
+    const fresh = [...new Set(units.map(u => u.source).filter(t => !known.has(t)))];
+    if (fresh.length) {
+      setLiveStatus('새 문장 ' + fresh.length + '개 번역 중…', 'busy');
+      const answers = await engine.translate(fresh, ctx);
+      if (!scanning(ctx)) return;
+      fresh.forEach((source, i) => known.set(source, answers[i]));
+    }
+    doc.raw = raw;
+    doc.pairs = units.map(u => ({ ...u, target: known.get(u.source) }));
+    doc.revision = doc.scan.revision;
+    doc.engine = engine.translator.name;
+    showDocument(doc);
+    setLiveStatus(
+      '누적 번역 · ' +
+        doc.pairs.length +
+        '문장' +
+        (doc.scan.sections.length > 1 ? ' · ' + doc.scan.sections.length + '구간' : '')
+    );
+    saveHistory().catch(e => log('누적 기록 저장 실패 · ' + errorText(e)));
+  } catch (e) {
+    fail(ctx, stage, e, startCamera);
+  } finally {
     if (busyJob === ctx) busyJob = null;
     if (scanning(ctx)) scheduleLiveScan();
   }
@@ -513,11 +726,18 @@ async function processImage(blob) {
     }
     stage = '사진 번역 실패';
     ctx.report(`사진 ${lines.length}줄 인식 · 번역 중…`);
-    const items = await translatedItems(lines, ctx);
+    const items = await translatedItems(photoUnits(lines, engine.lang), ctx);
     ctx.signal.throwIfAborted();
     display(items, canvas);
+    if (items.length > 9) {
+      // A dense page is easier to read in the document view. Keep the
+      // translated overlay available on demand without obscuring the page.
+      els.overlayLayer.hidden = true;
+      $('overlayToggle').textContent = '번역 보기';
+      $('overlayToggle').setAttribute('aria-pressed', 'false');
+    }
     ready();
-    setProgress(`사진 번역 완료 · ${items.length}줄`, 1);
+    setProgress(`사진 번역 완료 · ${items.length}개 항목`, 1);
     saveHistory().catch(e => log('기록 저장 실패 · ' + errorText(e)));
   } catch (e) { fail(ctx, stage, e, () => processImage(blob)); }
 }
@@ -555,15 +775,19 @@ async function completeTranslation(original, edit = false) {
   try {
     await engine.prepareTranslation(ctx);
     ctx.signal.throwIfAborted();
-    const lines = sources.map((source, i) => ({ source, bbox: oldPairs.length === sources.length ? oldPairs[i].bbox : null }));
+    const lines = sources.map((source,i) => ({
+      ...(oldPairs.length === sources.length ? oldPairs[i] : { bbox:null }), source
+    }));
     const items = await translatedItems(lines, ctx);
     ctx.signal.throwIfAborted();
     ready();
     clearOverlay();
-    setCurrentFromItems(items);
+    if (edit && readingDoc) applyCorrections(readingDoc,items);
+    setCurrentFromItems(readingDoc?.pairs || items);
     if (items.some(item => item.bbox) && imageSize) renderOverlay(items, imageSize.width, imageSize.height);
     if (!previewMode && !stream) idle('텍스트 번역 완료', '번역문 보기에서 내용을 확인하세요.', startCamera);
-    els.resultCard.hidden = false;
+    controls();
+    openReader();
     setProgress('번역 완료', 1);
     saveHistory().catch(e => log('기록 저장 실패 · ' + errorText(e)));
   } catch (e) { fail(ctx, '텍스트 번역 실패', e, () => completeTranslation(original, edit)); }
@@ -571,7 +795,7 @@ async function completeTranslation(original, edit = false) {
 
 async function captureOverlayImage() {
   const ctxJob = activeJob;
-  const items = liveItems;
+  const items = els.overlayLayer.hidden ? [] : liveItems;
   let canvas;
   if (previewMode && currentImageBlob) {
     canvas = await imageToCanvas(currentImageBlob, 1920);
@@ -590,7 +814,7 @@ async function captureOverlayImage() {
     const { x0, y0, x1, y1 } = item.bbox;
     const left = x0 * canvas.width, top = y0 * canvas.height;
     const w = (x1 - x0) * canvas.width, h = (y1 - y0) * canvas.height;
-    const fontSize = Math.max(22, Math.min(54, h * .92));
+    const fontSize = Math.max(18, Math.min(44, (item.lineHeight * canvas.height || h) * .96));
     const pad = Math.ceil(fontSize * .34);
     const font = `700 ${fontSize}px system-ui, sans-serif`;
     ctx.font = font;
@@ -619,7 +843,6 @@ async function captureOverlayImage() {
   const blob = await canvasToBlob(canvas, 'image/png');
   if (ctxJob.signal.aborted) return;
   downloadBlob(blob, `camera-translation-${direction}-${fileStamp()}.png`);
-  if (!previewMode && currentOriginal && liveItems === items) saveHistory().catch(e => log('기록 저장 실패 · ' + errorText(e)));
   setProgress(items.length ? '번역 이미지 PNG 저장 완료' : '원본 사진 PNG 저장 완료', 1);
 }
 
@@ -629,16 +852,8 @@ els.captureButton.onclick = () => {
   if (els.captureButton.dataset.action === 'rescan') return processImage(currentImageBlob);
   captureOverlayImage().catch(e => { log(errorText(e)); setLiveStatus('PNG 저장 실패 · ' + errorText(e), 'error'); });
 };
-els.textButton.onclick = () => {
-  if (!currentPairs.length) {
-    if (!preparing && els.placeholder.hidden) setLiveStatus('아직 읽은 글자가 없어요.');
-    return;
-  }
-  clearTimeout(liveTimer);
-  els.resultCard.hidden = false;
-  if (selectedIndex >= 0) selectPair(selectedIndex, true);
-};
-$('closeResultButton').onclick = () => { els.resultCard.hidden = true; scheduleLiveScan(200); };
+els.textButton.onclick = openReader;
+$('closeResultButton').onclick = closeReader;
 els.toolsButton.onclick = () => {
   els.toolsCard.hidden = false;
   els.historyCard.hidden = true;
@@ -666,22 +881,9 @@ window.addEventListener('resize', () => {
   scheduleLiveScan(150);
 });
 
-async function copyText(text, label) {
-  try {
-    await navigator.clipboard.writeText(text);
-    setProgress(`${label} 복사 완료.`, 1);
-  } catch {
-    const area = document.createElement('textarea');
-    area.value = text;
-    document.body.append(area);
-    area.select();
-    document.execCommand('copy');
-    area.remove();
-    setProgress(`${label} 복사 완료.`, 1);
-  }
-}
-$('copyTranslationButton').addEventListener('click', () => copyText(currentTranslation, '번역문 전체'));
-$('copyOriginalButton').addEventListener('click', () => copyText(currentOriginal, '원문 전체'));
+installExports({ fileStamp, downloadBlob }, () => ({
+  direction, original: currentOriginal, translation: currentTranslation, photo: currentImageBlob
+}));
 
 function fileStamp() {
   const now = new Date();
@@ -696,79 +898,6 @@ function downloadBlob(blob, filename) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-$('downloadTxtButton').addEventListener('click', () => {
-  const content = `[번역문]\n${currentTranslation}\n\n[원문]\n${currentOriginal}\n`;
-  downloadBlob(new Blob([content], { type: 'text/plain;charset=utf-8' }), `translation-${direction}-${fileStamp()}.txt`);
-  setProgress('TXT 파일을 저장했어요.', 1);
-});
-
-function wrapText(ctx, text, maxWidth) {
-  const lines = [];
-  for (const paragraph of text.split('\n')) {
-    if (!paragraph) { lines.push(''); continue; }
-    let line = '';
-    for (const char of paragraph) {
-      if (ctx.measureText(line + char).width > maxWidth && line) { lines.push(line); line = char; }
-      else line += char;
-    }
-    lines.push(line);
-  }
-  return lines;
-}
-
-async function makePngBlob(includeOriginal) {
-  const width = 1080;
-  const padding = 64;
-  const measure = document.createElement('canvas').getContext('2d');
-  measure.font = '42px system-ui, sans-serif';
-  const translatedLines = wrapText(measure, currentTranslation, width - padding * 2);
-  measure.font = '30px system-ui, sans-serif';
-  const originalLines = wrapText(measure, currentOriginal, width - padding * 2);
-  let imageHeight = 0;
-  let bitmap = null;
-  if (includeOriginal && currentImageBlob) {
-    bitmap = await createImageBitmap(currentImageBlob);
-    imageHeight = Math.round((width - padding * 2) * bitmap.height / bitmap.width);
-  }
-  const height = padding * 2 + 90 + imageHeight + (imageHeight ? 36 : 0) + translatedLines.length * 62 + 54 + originalLines.length * 44;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = Math.min(height, 12000);
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, canvas.height);
-  ctx.fillStyle = '#0f172a';
-  ctx.font = '700 44px system-ui, sans-serif';
-  ctx.fillText(direction === 'en-ko' ? '영어 → 한국어 번역' : '한국어 → 영어 번역', padding, padding + 44);
-  let y = padding + 110;
-  if (bitmap) {
-    ctx.drawImage(bitmap, padding, y, width - padding * 2, imageHeight);
-    y += imageHeight + 36;
-    bitmap.close?.();
-  }
-  ctx.font = '42px system-ui, sans-serif';
-  for (const line of translatedLines) { ctx.fillText(line, padding, y); y += 62; }
-  y += 28;
-  ctx.fillStyle = '#64748b';
-  ctx.font = '30px system-ui, sans-serif';
-  for (const line of originalLines) { ctx.fillText(line, padding, y); y += 44; }
-  return canvasToBlob(canvas, 'image/png');
-}
-$('downloadPngButton').addEventListener('click', async () => {
-  downloadBlob(await makePngBlob(false), `translation-${direction}-${fileStamp()}.png`);
-  setProgress('번역 PNG 이미지를 저장했어요.', 1);
-});
-$('downloadOriginalPngButton').addEventListener('click', async () => {
-  downloadBlob(await makePngBlob(true), `translation-${direction}-${fileStamp()}-original.png`);
-  setProgress('원본+번역 PNG 이미지를 저장했어요.', 1);
-});
-$('shareButton').addEventListener('click', async () => {
-  const png = await makePngBlob(false);
-  const file = new File([png], `translation-${direction}-${fileStamp()}.png`, { type: 'image/png' });
-  if (navigator.canShare?.({ files: [file] })) await navigator.share({ title: '번역 결과', text: currentTranslation, files: [file] });
-  else if (navigator.share) await navigator.share({ title: '번역 결과', text: currentTranslation });
-  else await copyText(currentTranslation, '번역문 전체');
-});
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -783,13 +912,17 @@ async function dbAction(mode, action) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction('history', mode);
     const request = action(tx.objectStore('history'));
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    tx.oncomplete = () => db.close();
+    // A request may succeed before its transaction actually commits.
+    tx.oncomplete = () => { db.close(); resolve(request.result); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('기록 저장을 완료하지 못했어요.')); };
   });
 }
 async function saveHistory() {
-  const item = { id: crypto.randomUUID(), createdAt: Date.now(), direction, original: currentOriginal, translation: currentTranslation, engine: currentEngine };
+  const item = {
+    id: readingDoc?.id || crypto.randomUUID(), createdAt: Date.now(), direction,
+    original: currentOriginal, translation: currentTranslation, engine: currentEngine,
+    pairs: currentPairs.map(({source,target,paragraph,section}) => ({source,target,paragraph,section}))
+  };
   await dbAction('readwrite', (store) => store.put(item));
 }
 async function renderHistory() {
@@ -809,10 +942,10 @@ async function renderHistory() {
       currentOriginal = item.original;
       currentTranslation = item.translation;
       currentEngine = item.engine || '';
-      currentPairs = makePairs(currentOriginal, currentTranslation);
+      currentPairs = item.pairs || makePairs(currentOriginal, currentTranslation);
       clearOverlay();
-      renderResult();
-      els.resultCard.hidden = false;
+      syncResultButton();
+      openReader();
       els.historyCard.hidden = true;
     });
     return button;
@@ -851,7 +984,7 @@ els.prepareButton.onclick = async () => {
 };
 window.addEventListener('paste', event => {
   const image = [...event.clipboardData.files].find(file => file.type.startsWith('image/'));
-  if (image) processImage(image);
+  if (image && els.resultCard.hidden && !$('exportCard').open) processImage(image);
 });
 window.addEventListener('unhandledrejection', event => {
   const text = errorText(event.reason);
