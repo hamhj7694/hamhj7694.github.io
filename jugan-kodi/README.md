@@ -14,10 +14,24 @@ python3 -m http.server 8000
 - `file://`로 직접 열면 서비스 워커·날씨 API가 동작하지 않으므로 로컬 서버로 여세요.
 - 휴대폰에서는 같은 네트워크에서 PC IP로 접속하거나, 배포 후 홈 화면에 추가하면 설치형 앱처럼 쓸 수 있습니다.
 
+## 문서
+
+다음 작업자(GPT/Codex 포함)는 [docs/HANDOFF.md](docs/HANDOFF.md)부터 읽으세요.
+제품 정체성, 현재 구조, 구현/데모/미연결 구분, 모듈 교체 지점, 배포·검증 방법이 정리돼 있습니다.
+
+- [docs/HANDOFF.md](docs/HANDOFF.md) — 인수인계
+- [docs/design-guide.md](docs/design-guide.md) — 디자인 규칙·원칙·지침
+- [docs/planning-v3.md](docs/planning-v3.md) — 기획·설계 v3
+- [docs/planning-v4-detailed.md](docs/planning-v4-detailed.md) — 상세 기획·설계 v4 (단계별 로드맵)
+- [docs/redesign-v5.md](docs/redesign-v5.md) — 역프롬프팅 재설계 v5
+
 ## GitHub Pages 배포
 
-이 폴더 전체를 저장소에 올리고 Settings → Pages에서 브랜치를 지정하면 됩니다.
-모든 경로가 상대 경로라 하위 경로(`username.github.io/repo/`)에서도 동작합니다. (공개 배포는 아직 하지 않았습니다.)
+라이브: https://hamhj7694.github.io/jugan-kodi/
+저장소 `hamhj7694/hamhj7694.github.io`의 `main` 브랜치 `jugan-kodi/` 경로로 배포됩니다.
+모든 경로가 상대 경로라 하위 경로에서도 동작합니다.
+배포할 때마다 `sw.js`의 캐시 버전을 올리고, 푸시 후 라이브 파일 크기가 로컬과 일치하는지 확인하세요.
+자세한 절차는 [docs/HANDOFF.md](docs/HANDOFF.md)의 배포 방법을 참고하세요.
 
 ## 구조
 
@@ -29,6 +43,8 @@ css/styles.css          무신사식 모노크롬 에디토리얼 디자인
 js/data.js              데이터 단일 관리 지점 (아래 연결 지점 참고)
 js/app.js               상태·계획 엔진·화면·액션
 js/parser.js            자연어 일정 파서 (로컬 규칙 기반, LLM 연결 지점)
+js/place.js             장소 검색 (Nominatim, 네이버·카카오맵 교체 지점)
+docs/                   기획·설계·디자인 문서와 인수인계 (HANDOFF.md)
 js/looks-data.js        AI 생성 데모 착장 4장 base64 데이터 URI (면접·오피스·데이트·캐주얼, 원본은 ~/workspace/jugan-kodi-assets/)
 icons/icon.svg          앱 아이콘 (SVG)
 ```
