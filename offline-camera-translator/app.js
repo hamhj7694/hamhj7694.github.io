@@ -4,7 +4,7 @@ import { canvasToBlob, imageToCanvas, visibleVideoCanvas, videoCrop, frameChange
 import { ScanDocument, photoUnits } from './document.js';
 import { installExports, wrapText } from './exports.js';
 
-const VERSION = 'v9-1-private-ocr';
+const VERSION = 'v10-local-ai';
 const documents = new Map();
 let readingDoc = null, parallel = false, typeSize = 16;
 try { typeSize = Number(localStorage.getItem('camera-reader-font')) || 16; } catch {}
@@ -661,7 +661,7 @@ function display(items, canvas) {
 
 function scanning(ctx) {
   return ctx && !ctx.signal.aborted && stream && !previewMode && mode === 'live' &&
-    !preparing && !document.hidden && els.resultCard.hidden && els.toolsCard.hidden && els.historyCard.hidden;
+    !preparing && !document.hidden && !$('aiDialog').open && els.resultCard.hidden && els.toolsCard.hidden && els.historyCard.hidden;
 }
 function scheduleLiveScan(delay = 240) {
   clearTimeout(liveTimer);
@@ -935,6 +935,45 @@ els.captureButton.onclick = () => {
   captureOverlayImage().catch(e => { log(errorText(e)); setLiveStatus('PNG 저장 실패 · ' + errorText(e), 'error'); });
 };
 els.textButton.onclick = openReader;
+
+// Neither the assistant nor its model runs in the camera/translation path.
+const aiDialog = $('aiDialog');
+let assistantSession;
+$('aiClose').onclick = () => aiDialog.close();
+$('askDocument').onclick = () => openAssistant(true);
+$('freeChat').onclick = () => openAssistant(false);
+async function openAssistant(withDocument) {
+  if (aiDialog.open) return;
+  assistantSession?.abort();
+  const controller = new AbortController();
+  assistantSession = controller;
+  const tracks = stream?.getVideoTracks().filter(t => t.enabled) || [];
+  for (const track of tracks) track.enabled = false;
+  const pairs = withDocument ? currentPairs : [];
+  const selected = withDocument ? selectedIndex : -1;
+  clearTimeout(liveTimer);
+  $('aiTabs').hidden = !withDocument;
+  $('aiInstall').hidden = $('aiRemove').hidden = true;
+  $('aiPrompt').disabled = $('aiSend').disabled = true;
+  $('aiState').textContent = '기기 내 AI 준비 중…';
+  aiDialog.showModal();
+  aiDialog.addEventListener('close', () => controller.abort(), { once: true });
+  controller.signal.addEventListener('abort', () => {
+    for (const track of tracks) if (track.readyState === 'live') track.enabled = true;
+    scheduleLiveScan(200);
+  }, { once: true });
+  try {
+    const { open } = await import('./ai/assistant.js');
+    if (!controller.signal.aborted && aiDialog.open) open(pairs, selected, index => {
+      aiDialog.close();
+      if (currentPairs === pairs) selectPair(index, true);
+    }, controller.signal, direction === 'en-ko' && engine.translator
+      ? (lines, signal) => engine.translator.run(lines, signal)
+      : null);
+  } catch {
+    $('aiState').textContent = 'AI 화면을 열지 못했어요. 연결 후 앱을 새로 열어 주세요.';
+  }
+}
 $('closeResultButton').onclick = closeReader;
 els.toolsButton.onclick = () => {
   els.toolsCard.hidden = false;
@@ -955,6 +994,7 @@ for (const input of [els.photoInput, els.cameraInput]) {
 els.textTranslateButton.onclick = () => completeTranslation(els.textInput.value);
 $('retranslateButton').onclick = () => completeTranslation(els.originalEditor.value, true);
 window.addEventListener('pagehide', () => {
+  assistantSession?.abort();
   stopCamera();
   engine.dispose();
   documents.clear();
@@ -1086,7 +1126,7 @@ els.prepareButton.onclick = async () => {
 };
 window.addEventListener('paste', event => {
   const image = [...event.clipboardData.files].find(file => file.type.startsWith('image/'));
-  if (image && els.resultCard.hidden && !$('exportCard').open) processImage(image);
+  if (image && !$('aiDialog').open && els.resultCard.hidden && !$('exportCard').open) processImage(image);
 });
 window.addEventListener('unhandledrejection', event => {
   const text = errorText(event.reason);
@@ -1100,7 +1140,7 @@ if ('serviceWorker' in navigator) {
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (controlled && !reloading) {
-      if (currentPairs.length || [...documents.values()].some(doc => doc.pairs.length)) {
+      if ($('aiDialog').open || currentPairs.length || [...documents.values()].some(doc => doc.pairs.length)) {
         log('업데이트 설치 완료 · 다음에 열 때 새 버전을 사용해요.');
       } else {
         reloading = true;

@@ -2,7 +2,7 @@
 <html lang="ko" translate="no">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#0f172a">
   <meta name="description" content="영어와 한국어를 기기 안에서 OCR하고 번역하는 오프라인 카메라 번역 웹앱">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' blob: data:; style-src 'self'; manifest-src 'self'">
@@ -67,7 +67,7 @@
             <button id="cameraButton" type="button">카메라 켜기</button>
             <label for="cameraInput">기본 카메라</label>
             <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
-            <button id="toolsButton" type="button">텍스트 입력</button>
+            <button id="toolsButton" type="button">텍스트 · AI</button>
           </div>
         </div>
       </div>
@@ -89,6 +89,7 @@
       </div>
       <textarea spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off" id="textInput" rows="4" placeholder="번역할 영어 또는 한국어 문장을 입력하세요"></textarea>
       <button id="textTranslateButton" class="primary-button wide" type="button">텍스트 번역</button>
+      <button id="freeChat" class="secondary-button wide" type="button">기기 내 AI와 자유 대화</button>
       <p class="panel-note">현재 방향의 OCR·번역 모델을 미리 받아두면 오프라인으로 사용할 수 있어요. 번역 모델은 방향당 약 52~54MB입니다.</p>
     </section>
 
@@ -122,7 +123,60 @@
           <button id="retranslateButton" class="secondary-button wide" type="button">수정한 원문 다시 번역</button>
         </details>
       </div>
+      <div class="reader-foot">
+        <button id="askDocument" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+            <path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-6 4v-4a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3Z"/><path d="M8 9h8m-8 4h5"/>
+          </svg>
+          번역본에 질문하기
+          <small>기기 내 AI</small>
+        </button>
+      </div>
     </section>
+
+    <dialog id="aiDialog" aria-labelledby="aiTitle">
+      <header class="ai-head">
+        <div>
+          <h2 id="aiTitle">기기 내 AI</h2>
+          <p>대화는 닫으면 사라져요</p>
+        </div>
+        <button id="aiClose" class="icon-button" type="button" autofocus>닫기</button>
+      </header>
+      <div id="aiTabs" role="group" aria-label="대화 방식">
+        <button id="aiDoc" type="button" aria-pressed="true">이 문서</button>
+        <button id="aiFree" type="button" aria-pressed="false">자유 대화</button>
+      </div>
+      <div id="aiScroll" tabindex="0" aria-label="대화 내용">
+        <section id="aiIntro">
+          <h3 id="aiWelcome"></h3>
+          <p id="aiHint"></p>
+        </section>
+        <div id="aiTurns" role="log" aria-label="질문과 답변"></div>
+      </div>
+      <div id="aiControls">
+        <div id="aiModel">
+          <span id="aiState" role="status">설치 여부 확인 중…</span>
+          <button id="aiInstall" type="button" hidden></button>
+          <button id="aiRemove" type="button" hidden>모델 삭제</button>
+          <progress id="aiProgress" max="1" value="0" hidden aria-label="AI 설치 진행률"></progress>
+        </div>
+        <p id="aiNotice" role="status" hidden></p>
+        <div id="aiActions" aria-label="빠른 질문">
+          <button type="button" data-task="summary">핵심 요약</button>
+          <button type="button" data-task="explain">쉽게 설명</button>
+          <button type="button" data-task="facts">날짜·조건</button>
+          <button type="button" data-task="quiz">문제 풀이</button>
+        </div>
+        <div id="aiComposer">
+          <textarea id="aiPrompt" rows="1" maxlength="600" aria-label="질문" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+          <button id="aiSend" type="button" aria-label="질문 보내기">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+          </button>
+          <button id="aiStop" type="button" hidden>중지</button>
+        </div>
+        <p class="ai-caption">AI도 틀릴 수 있어요. 중요한 내용은 원문을 확인하세요.</p>
+      </div>
+    </dialog>
     <dialog id="newDocDialog" class="export-dialog" aria-labelledby="newDocTitle">
       <div class="result-head">
         <h2 id="newDocTitle">새 문서를 시작할까요?</h2>

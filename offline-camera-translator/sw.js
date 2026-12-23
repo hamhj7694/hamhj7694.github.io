@@ -1,7 +1,10 @@
-const CACHE = 'offline-camera-translator-v9-1-private-ocr';
+const CACHE = 'offline-camera-translator-v10-local-ai';
 const MODELS = 'offline-camera-translator-models-v1';
 const APP_SHELL = [
   './', './index.html', './styles.css', './startup.js', './app.js', './engines.js', './asset-worker.js', './ocr-worker.js', './assets.js', './vision.js', './document.js', './correction.js', './exports.js',
+  './ai/assistant.js', './ai/context.js', './ai/runtime.js', './ai/install.js',
+  './ai/storage.js', './ai/manifest.js', './ai/runner.html', './ai/runner.js',
+  './vendor/wllama/wllama.js',
   './manifest.webmanifest', './icons/icon.svg',
   './vendor/tesseract/tesseract.esm.min.js', './vendor/tesseract/worker.min.js',
   './vendor/tesseract/core/tesseract-core-lstm.wasm.js',
