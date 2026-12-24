@@ -222,6 +222,13 @@ function excerpt(text, terms, limit) {
   return (start ? '…' : '') + text.slice(start, start + limit) + (start + limit < text.length ? '…' : '');
 }
 
+// A Korean term inside an English question is not a request to translate
+// the entire reply back into Korean.
+export function useKoreanDraft(q) {
+  if (/영어로|영문으로|한국어로 번역|추천해|지어줘|글을 써|\b(?:in English|English (?:word|term|translation)|to English)\b/i.test(q)) return false;
+  return (q.match(/[가-힣]/g)?.length || 0) > (q.match(/[a-z]/gi)?.length || 0);
+}
+
 export function makeMessages(rows, plan, query, history = [], englishDraft = false) {
   const question = clean(query).slice(0, 600);
   if (plan.kind === 'free') {

@@ -1,9 +1,9 @@
-const CACHE = 'offline-camera-translator-v11-camera-recovery';
+const CACHE = 'offline-camera-translator-v12-ocr-contrast';
 const MODELS = 'offline-camera-translator-models-v1';
 const APP_SHELL = [
   './', './index.html', './styles.css', './startup.js', './app.js', './engines.js', './asset-worker.js', './ocr-worker.js', './assets.js', './camera.js', './page.js', './vision.js', './document.js', './correction.js', './exports.js',
   './ai/assistant.js', './ai/context.js', './ai/runtime.js', './ai/install.js',
-  './vlm.html', './vlm.js', './ai/vision-manifest.js',
+  './vlm.html', './vlm.js', './ai/vision-manifest.js', './ai/vision-response.js',
   './ai/storage.js', './ai/manifest.js', './ai/runner.html', './ai/runner.js',
   './vendor/wllama/wllama.js',
   './manifest.webmanifest', './icons/icon.svg',

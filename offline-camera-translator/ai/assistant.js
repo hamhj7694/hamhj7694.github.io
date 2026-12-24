@@ -1,4 +1,4 @@
-import { indexDocument, planRequest, chooseTask, extract, makeMessages } from './context.js';
+import { indexDocument, planRequest, chooseTask, extract, makeMessages, useKoreanDraft } from './context.js';
 import { createRuntime } from './runtime.js';
 import { stored, directory, removeModel, MB } from './storage.js';
 const byId = (name) => document.getElementById('ai' + name);
@@ -229,12 +229,7 @@ export function open(pairs, selected, reveal, signal, translateEnglish) {
     // Small local models struggle with Korean factual recall. When the
     // EN→KO engine is already running, draft in English and translate in RAM.
     // No initialization, model download or translation cache on this path.
-    const englishDraft = !!(
-      free &&
-      translateEnglish &&
-      /[가-힣]/.test(q) &&
-      !/영어로|영문으로|한국어로 번역|추천해|지어줘|글을 써/.test(q)
-    );
+    const englishDraft = Boolean(free && translateEnglish && useKoreanDraft(q));
     const messages = generate
       ? makeMessages(
           rows,

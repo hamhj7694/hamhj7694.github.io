@@ -7,7 +7,7 @@ import { installExports, wrapText } from './exports.js';
 
 import { areaPicker, captureStill, requestCamera } from './camera.js';
 
-const VERSION = 'v11-camera-recovery';
+const VERSION = 'v12-ocr-contrast';
 const documents = new Map();
 let readingDoc = null, parallel = false, typeSize = 16;
 try { typeSize = Number(localStorage.getItem('camera-reader-font')) || 16; } catch {}

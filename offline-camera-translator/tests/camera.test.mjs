@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, access } from 'node:fs/promises';
 import { normalize, suspectReading, videoCrop } from '../vision.js';
-import { estimateSkew } from '../page.js';
+import { photoPrompt, photoResult } from '../ai/vision-response.js';
+import { useKoreanDraft } from '../ai/context.js';
+import { coversStrongLines } from '../vision.js';
+import { estimateSkew, localBackground } from '../page.js';
 import { requestCamera, sensorRegion } from '../camera.js';
 import { LocalEngine } from '../engines.js';
 import { ScanDocument, photoUnits } from '../document.js';
@@ -198,4 +201,42 @@ test('a dead OCR worker can recover once from verified local files', async () =>
   assert.equal(result.text, 'EXIT');
   assert.ok(closed);
   assert.equal(restarted, 1);
+});
+test('a dark margin on a page is not evidence of dark text', () => {
+  const w = 64,
+    h = 32;
+  const pixels = Uint8Array.from({ length: w * h }, (_, i) => 120 + (i % w) * 2);
+  pixels[15 * w + 13] = 37;
+  const mean = localBackground(pixels, w, h);
+  assert.ok(Math.abs(mean(13, 15) - 146) < 1);
+  assert.ok(Math.abs(mean(46, 15) - 212) < 1);
+  assert.ok(Math.abs(mean(0, 0) - pixels[0]) < 12);
+  assert.ok(mean(13, 15) - pixels[15 * w + 13] > 90);
+});
+test('a confident sparse retry must not remove a line from the previous pass', () => {
+  const first = linesFor(['The payment deadline is today.', '$1.25', 'Keep your receipt.']);
+  assert.equal(
+    coversStrongLines(first, linesFor(['The payment deadline is today.', '$125', 'Keep your receipt.'])),
+    false
+  );
+  assert.equal(
+    coversStrongLines(first, linesFor(['The payment deadline is', 'today.', '$1.25', 'Keep your receipt.'])),
+    true
+  );
+  assert.equal(coversStrongLines(first, linesFor(['The payment deadline is today.', '$1.25'])), false);
+});
+test('a quoted Korean word by itself does not determine the desired language of a reply', () => {
+  assert.equal(useKoreanDraft('Reply with the English word for 도서관.'), false);
+  assert.equal(useKoreanDraft('도서관을 영어로 뭐라고 불러요?'), false);
+  assert.equal(useKoreanDraft('도서관은 왜 필요할까요?'), true);
+});
+test('a direct visual translation must expose omissions, truncation and mismatched amounts', () => {
+  assert.match(photoPrompt(true), /English.*Korean/);
+  assert.match(photoPrompt(false), /Korean.*English/);
+  assert.match(photoResult('Total $4.50\n합계 $450', true, false).status, /숫자가/);
+  assert.equal(photoResult('The price is $18.', true, false).sourceOnly, true);
+  assert.match(photoResult('개방합니다.', true, false).status, /구분하지/);
+  assert.match(photoResult('영업 중\nOpen', false, true).status, /잘렸어요/);
+  const sample = photoResult('```\nNo entry\n```\n\n```\n한국어\n출입 금지\n```', true, false);
+  assert.equal(sample.text, '인식한 원문\nNo entry\n\n번역\n출입 금지');
 });

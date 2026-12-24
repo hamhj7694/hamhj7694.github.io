@@ -44,7 +44,7 @@ window.addEventListener('message', async (event) => {
         const chunks = await model.createChatCompletion({
           messages: data.messages,
           stream: true,
-          max_tokens: 144,
+          max_tokens: vision ? 220 : 144,
           temperature: vision ? 0 : 0.18,
           top_p: 0.8,
           top_k: 20,

@@ -176,6 +176,18 @@ function quality(lines) {
   return mean * Math.min(1, 0.55 + chars / 60);
 }
 
+// Confidence sometimes rises when sparse mode drops difficult words or
+// breaks one reliable line into unrelated fragments. Preserve those anchors.
+export function coversStrongLines(first, next) {
+  const key = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const text = key(next.map((line) => line.source).join(' '));
+  return first.every((line) => {
+    if (line.confidence < 85) return true;
+    if (isValue(line.source)) return next.some((n) => n.source === line.source);
+    return text.includes(key(line.source));
+  });
+}
+
 function smallPrint(lines, frame) {
   const heights = lines
     .filter((l) => l.bbox)
@@ -209,7 +221,12 @@ export async function scanLive(engine, canvas, misses, ctx, tiny = false) {
     const detail = enlarged(image, FULL, 2400, 2600000, false);
     if (!small || tiny) enhance(detail);
     const retry = await read(engine, detail, FULL, mode === 6 ? 11 : 6, ctx);
-    if (quality(retry) > quality(lines) && retry.length >= lines.length * 0.5) lines = retry;
+    if (
+      quality(retry) > quality(lines) &&
+      retry.length >= lines.length * 0.5 &&
+      coversStrongLines(lines, retry)
+    )
+      lines = retry;
   }
   if (!lines.length && !(ctx.suspect && !misses)) {
     const rect = strips[misses % strips.length];
@@ -230,7 +247,11 @@ async function photoLines(engine, canvas, ctx, block) {
   ctx.report('대비를 높여 다시 읽는 중…');
   const second = enhance(enlarged(canvas, FULL, 2600, 3600000, false));
   const alternate = await read(engine, second, FULL, first === 6 ? 11 : 6, ctx);
-  if (quality(alternate) > quality(found) + 6 && alternate.length >= found.length * 0.8) {
+  if (
+    quality(alternate) > quality(found) + 6 &&
+    alternate.length >= found.length * 0.8 &&
+    coversStrongLines(found, alternate)
+  ) {
     found.splice(0, found.length, ...alternate);
   } else if (!found.length || quality(alternate) >= quality(found) - 12) merge(found, alternate);
   if (found.length && !small) return readingOrder(found);

@@ -49,6 +49,30 @@ export function estimateSkew(points, w, h) {
   return Math.abs(angle) >= 0.4 ? angle : 0;
 }
 
+// Shadows can cover the whole upper half of a sheet. Subtract the local
+// average only while locating glyphs, leaving the full resolution pixels
+// intact for recognition. At most 961 by 961 unsigned integers.
+export function localBackground(grey, w, h) {
+  const stride = w + 1;
+  const sums = new Uint32Array(stride * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += grey[y * w + x];
+      const idx = (y + 1) * stride + x + 1;
+      sums[idx] = sums[idx - stride] + row;
+    }
+  }
+  return (x, y) => {
+    const left = Math.max(0, x - 10),
+      right = Math.min(w, x + 11);
+    const top = Math.max(0, y - 10) * stride,
+      bottom = Math.min(h, y + 11) * stride;
+    const total = sums[bottom + right] - sums[top + right] - sums[bottom + left] + sums[top + left];
+    return (total * stride) / ((right - left) * (bottom - top));
+  };
+}
+
 export function pageView(input) {
   const full = { image: input, restore: (lines) => lines, angle: 0, cropped: false };
   const W = input.width,
@@ -83,13 +107,16 @@ export function pageView(input) {
     minY = h,
     maxX = 0,
     maxY = 0;
-  const threshold = Math.max(14, range * 0.24);
+  const uneven = percentile(0.9) - percentile(0.1) > 14;
+  const backgroundAt = uneven ? localBackground(grey, w, h) : null;
+  const threshold = uneven ? clamp(range * 0.2, 12, 25) : Math.max(14, range * 0.24);
   const points = [];
   for (let i = 0; i < grey.length; i++) {
     const v = grey[i];
-    if ((inverse ? v - middle : middle - v) < threshold) continue;
     const y = Math.floor(i / w),
       x = i - y * w;
+    const tone = backgroundAt ? backgroundAt(x, y) : middle;
+    if ((inverse ? v - tone : tone - v) < threshold) continue;
     minX = Math.min(x, minX);
     maxX = Math.max(x, maxX);
     minY = Math.min(y, minY);
