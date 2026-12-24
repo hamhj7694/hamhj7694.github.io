@@ -1,3 +1,4 @@
+import { isValue } from './correction.js';
 import { assets, urlsFor, verified } from './assets.js';
 // Models are public, fixed assets. Only GETs for those assets leave the device.
 const MODEL_CACHE = 'offline-camera-translator-models-v1';
@@ -63,7 +64,7 @@ function download(index, mirror, ctx, progress) {
     const abort = () => finish(reject, ctx.signal.reason);
     const reset = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => finish(reject, new Error('20초간 다운로드 응답 없음')), 20000);
+      timer = setTimeout(() => finish(reject, new Error('40초간 다운로드 응답 없음')), 40000);
     };
     ctx.signal.addEventListener('abort', abort, { once: true });
     worker.onerror = (e) => finish(reject, new Error(e.message || '모델 다운로드 모듈 오류'));
@@ -137,9 +138,20 @@ async function asset(path, size, ctx, progress) {
     if (legacy && (await verified(index, legacy))) bytes = new Uint8Array(legacy);
   }
   const errors = [];
+  if (!bytes && navigator.onLine === false)
+    throw new Error('저장되지 않은 모델이에요. 인터넷 연결 후 오프라인 준비를 눌러 주세요.');
   if (!bytes && !ctx.install) throw new Error('저장한 모델이 없어요. 해당 언어의 오프라인 준비가 필요해요.');
-  for (const mirror of ctx.mirrors) {
+  // A verified cached part is never downloaded again. Retry a transient
+  // failure across both mirrors once, without repeating the entire pack.
+  const order = [...ctx.mirrors, ...ctx.mirrors];
+  for (const [attempt, mirror] of order.entries()) {
     if (bytes) break;
+    signal.throwIfAborted();
+    if (attempt === 2) {
+      if (navigator.onLine === false) break;
+      ctx.report('파일을 받지 못해 다시 연결 중…');
+      await bounded(new Promise((resolve) => setTimeout(resolve, 1200)), 3000, '재연결', signal);
+    }
     try {
       bytes = await download(index, mirror, ctx, progress);
       ctx.mirrors = [mirror, 1 - mirror];
@@ -169,25 +181,31 @@ async function modelBuffers(dir, ctx) {
   const total = Object.values(pack.files)
     .flat()
     .reduce((a, b) => a + b);
-  let loaded = 0,
-    last = -1;
+  let last = -1;
   const buffers = [];
+  // At most two verified parts at a time. Write each to its own offset.
   for (const [name, sizes] of Object.entries(pack.files)) {
     const output = new Uint8Array(sizes.reduce((a, b) => a + b));
-    let offset = 0;
-    for (const [i, size] of sizes.entries()) {
-      const part = name + (sizes.length > 1 ? '.' + (i + 1) : '');
-      const bytes = await asset(`@langle/mt-${dir}@${pack.version}/${part}`, size, ctx, (n) => {
-        const ratio = (loaded + n) / total;
-        const pct = Math.floor(ratio * 100);
-        if (pct === last) return;
-        last = pct;
-        ctx.report(`번역 모델 준비 중 · ${pct}% (${Math.round(total / 1e6)} MB)`, 0.25 + 0.65 * ratio);
-      });
-      output.set(bytes, offset);
-      offset += size;
-      loaded += size;
-    }
+    const done = sizes.map(() => 0);
+    const loaded = buffers.reduce((n, b) => n + b.byteLength, 0);
+    let cursor = 0;
+    const fill = async () => {
+      while (cursor < sizes.length) {
+        const i = cursor++;
+        ctx.signal.throwIfAborted();
+        const part = name + (sizes.length > 1 ? '.' + (i + 1) : '');
+        const bytes = await asset(`@langle/mt-${dir}@${pack.version}/${part}`, sizes[i], ctx, (n) => {
+          done[i] = Math.min(n, sizes[i]);
+          const ratio = (loaded + done.reduce((sum, v) => sum + v, 0)) / total;
+          const pct = Math.floor(ratio * 100);
+          if (pct === last) return;
+          last = pct;
+          ctx.report(`번역 모델 준비 중 · ${pct}% (${Math.round(total / 1e6)} MB)`, 0.25 + 0.65 * ratio);
+        });
+        output.set(bytes, i * CHUNK);
+      }
+    };
+    await Promise.all([fill(), fill()]);
     buffers.push(output.buffer);
   }
   return buffers;
@@ -239,7 +257,9 @@ async function startBergamot(dir, ctx) {
   }
   ctx.persisted = Boolean(ctx.cache);
   report('번역 엔진 준비 중…', 0.18);
-  const wasm = await asset(WASM, 5174294, ctx, (n) => report('번역 엔진 준비 중…', 0.18 + (0.07 * n) / 5174294));
+  const wasm = await asset(WASM, 5174294, ctx, (n) =>
+    report('번역 엔진 준비 중…', 0.18 + (0.07 * n) / 5174294)
+  );
   signal.throwIfAborted();
   const { call, close } = connectWorker();
   try {
@@ -313,6 +333,23 @@ async function startChrome(dir, { report, signal, log }) {
   }
 }
 
+// A translation model may interpret an isolated sign as a proper name.
+// Restrict fixed translations to exact, standalone signs.
+const signs = [
+  ['EXIT', '출구'],
+  ['ENTRANCE', '입구'],
+  ['EMERGENCY EXIT', '비상구'],
+  ['NO ENTRY', '출입 금지'],
+  ['NO SMOKING', '금연'],
+  ['RESTROOM', '화장실'],
+  ['NO PARKING', '주차 금지'],
+  ['INFORMATION DESK', '안내 데스크']
+];
+const signTable = {
+  'en-ko': new Map(signs),
+  'ko-en': new Map(signs.map(([en, ko]) => [ko, en]))
+};
+
 export class LocalEngine {
   constructor(direction, log) {
     this.direction = direction;
@@ -328,11 +365,11 @@ export class LocalEngine {
     this.cache.clear();
   }
 
-  async prepareOcr({ signal, report, install = false }) {
+  async prepareOcr({ signal, report, install = false }, retry = true) {
     if (this.ocr) return;
     const lang = this.lang;
     const base = new URL('./vendor/tesseract/', import.meta.url).href;
-    const options = { signal, log: this.log, mirrors: [0, 1], install };
+    const options = { signal, report, log: this.log, mirrors: [0, 1], install };
     try {
       options.cache = await bounded(caches.open(MODEL_CACHE), 5000, 'OCR 저장 공간', signal);
     } catch (e) {
@@ -344,10 +381,18 @@ export class LocalEngine {
     report('글자 인식 준비 중…', 0.04);
     const [bytes, { default: Tesseract }] = await Promise.all([
       asset(path, size, options, (n) => report('글자 인식 준비 중 · 언어팩', 0.05 + (0.08 * n) / size)),
-      bounded(import('./vendor/tesseract/tesseract.esm.min.js'), 20000, 'OCR 모듈', signal)
+      bounded(
+        import('./vendor/tesseract/tesseract.esm.min.js').catch(
+          () => import('./vendor/tesseract/tesseract.esm.min.js?retry=1')
+        ),
+        45000,
+        'OCR 모듈',
+        signal
+      )
     ]);
     signal.throwIfAborted();
     this.ocrPersisted = options.persisted;
+    report('글자 인식 엔진 여는 중…', 0.14);
     let rejectWorker;
     const failed = new Promise((_, reject) => {
       rejectWorker = reject;
@@ -368,11 +413,15 @@ export class LocalEngine {
         (w) => w.terminate(),
         () => {}
       );
-      throw e;
+      signal.throwIfAborted();
+      if (!retry) throw e;
+      this.log('OCR 초기화 재시도 · ' + errorText(e));
+      report('글자 인식 엔진 다시 여는 중…', 0.14);
+      return this.prepareOcr({ signal, report, install }, false);
     }
   }
 
-  async recognize(canvas, psm, signal) {
+  async recognize(canvas, psm, signal, retry = true) {
     const worker = this.ocr;
     try {
       const result = await bounded(
@@ -394,7 +443,13 @@ export class LocalEngine {
         this.ocr = null;
         worker?.terminate();
       }
-      throw e;
+      signal.throwIfAborted();
+      if (!retry || !this.ocrPersisted || this.ocr) throw e;
+      // One local restart per failed frame, with no new downloads. A
+      // timeout, OOM or dead worker must not leave the camera loop stuck.
+      this.log('글자 인식 다시 시작 · ' + errorText(e));
+      await this.prepareOcr({ signal, report() {}, install: false }, false);
+      return this.recognize(canvas, psm, signal, false);
     }
   }
 
@@ -443,9 +498,16 @@ export class LocalEngine {
 
   async translate(lines, ctx) {
     const { signal } = ctx;
-    const missing = [...new Set(lines)].filter((text) => !this.cache.has(text));
-    const answers = new Map(lines.map((text) => [text, this.cache.get(text)]));
-    const jobs = missing.flatMap((line) => (line.match(/[\s\S]{1,800}/gu) || []).map((text) => ({ line, text })));
+    const answers = new Map(
+      lines.map((text) => [
+        text,
+        isValue(text) ? text : (signTable[this.direction].get(text) ?? this.cache.get(text))
+      ])
+    );
+    const missing = [...answers.keys()].filter((text) => !answers.get(text));
+    const jobs = missing.flatMap((line) =>
+      (line.match(/[\s\S]{1,800}/gu) || []).map((text) => ({ line, text }))
+    );
     for (let i = 0; i < jobs.length; i += 4) {
       const batch = jobs.slice(i, i + 4);
       const inputs = batch.map((job) => job.text);
@@ -466,7 +528,9 @@ export class LocalEngine {
           await this.prepareTranslation(ctx, true);
         }
       }
-      batch.forEach(({ line }, j) => answers.set(line, [answers.get(line), result[j]].filter(Boolean).join(' ')));
+      batch.forEach(({ line }, j) =>
+        answers.set(line, [answers.get(line), result[j]].filter(Boolean).join(' '))
+      );
     }
     signal.throwIfAborted();
     for (const line of missing) {

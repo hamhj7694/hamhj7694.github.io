@@ -14,19 +14,21 @@ window.addEventListener('message', async (event) => {
   )
     return;
   channel = event.ports[0];
-  let busy = false;
+  let busy = false,
+    vision = false;
   channel.onmessage = async ({ data }) => {
     if (busy) return;
     busy = true;
     try {
       if (data.files && !model) {
-        const [wasm, weights] = data.files;
+        const [wasm, ...weights] = data.files;
+        vision = weights.length === 2;
         url = URL.createObjectURL(new Blob([wasm], { type: 'application/wasm' }));
         model = new Wllama(
           { default: url },
           { logger: { debug: silent, warn: silent, log: silent, error: silent }, suppressNativeLog: true }
         );
-        await model.loadModel([weights], {
+        await model.loadModel(weights, {
           n_ctx: 1536,
           n_batch: 96,
           n_ubatch: 96,
@@ -43,10 +45,10 @@ window.addEventListener('message', async (event) => {
           messages: data.messages,
           stream: true,
           max_tokens: 144,
-          temperature: 0.18,
+          temperature: vision ? 0 : 0.18,
           top_p: 0.8,
           top_k: 20,
-          penalty_repeat: 1.12,
+          penalty_repeat: vision ? 1 : 1.12,
           seed: 42,
           chat_template_kwargs: { enable_thinking: false }
         });

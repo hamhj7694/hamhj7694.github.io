@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko" translate="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self' blob:; img-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>사진 직접 번역 실험</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./vlm.js"></script>
+</head>
+<body class="lab">
+  <main>
+    <a href="./">← 카메라 번역으로</a>
+    <h1>사진 직접 번역 <small>실험</small></h1>
+    <p>Qwen3.5 0.8B가 사진을 직접 읽고 이 기기에서 번역해요. 서버로 사진을 보내지 않아요.</p>
+    <p class="warning">한 장에 몇 분이 걸릴 수 있어요. 메모리 4GB 기기에서는 탭이 꺼질 수 있어요. 숫자와 의미가 틀릴 수 있으니 원본과 비교하세요.</p>
+    <button id="install" class="primary-button wide" disabled>모델 설치 · 약 748MB</button>
+    <p id="instructions">처음 설치할 때만 모델 파일을 받아요. Wi-Fi 환경을 권장해요. 설치를 중단해도 이어받을 수 있어요.</p>
+    <div id="photo" hidden>
+      <p>짧은 문장 1~3줄만 크게 담아 주세요. 사진을 작게 줄여 처리해요.</p>
+      <div class="row">
+        <label class="secondary-button">촬영<input hidden type="file" id="camera" accept="image/*" capture="environment"></label>
+        <label class="secondary-button">사진 선택<input hidden type="file" id="upload" accept="image/*"></label>
+      </div>
+      <canvas id="picture" hidden></canvas>
+      <div class="row">
+        <button id="language" class="secondary-button">영어 → 한국어</button>
+        <button id="translate" class="primary-button" disabled>직접 번역</button>
+      </div>
+    </div>
+    <p id="state" role="status">설치 상태 확인 중…</p>
+    <button id="stop" hidden class="secondary-button">중단</button>
+    <div id="answer" hidden></div>
+    <footer><button id="remove" type="button">실험 모델 삭제</button></footer>
+  </main>
+</body>
+</html>

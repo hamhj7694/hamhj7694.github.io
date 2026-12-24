@@ -5,11 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#0f172a">
   <meta name="description" content="영어와 한국어를 기기 안에서 OCR하고 번역하는 오프라인 카메라 번역 웹앱">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' blob: data:; style-src 'self'; manifest-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-M7aKtZbs13+efRmerYTLatzDByp9IAOyyvRG8LVJPyE='; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' blob: data:; style-src 'self'; manifest-src 'self'">
   <meta name="referrer" content="no-referrer">
   <title>오프라인 카메라 번역</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icons/icon.svg">
+  <link rel="modulepreload" href="./engines.js">
+  <link rel="modulepreload" href="./vision.js">
+  <link rel="modulepreload" href="./document.js">
+  <link rel="modulepreload" href="./exports.js">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -27,6 +31,7 @@
           <progress id="waitProgress" max="1" aria-label="준비 진행률"></progress>
           <small id="waitNote">사진과 글자는 이 기기에서만 처리해요.</small>
           <button id="placeholderCameraButton" class="primary-button" type="button" hidden>다시 시도</button>
+          <a id="bootRetry" href="./">앱을 다시 불러오기</a>
           <button id="cancelButton" class="chip-button" type="button">취소</button>
         </div>
 
@@ -45,7 +50,21 @@
 
         <button id="overlayToggle" class="chip-button" type="button" aria-pressed="true" hidden>원본 보기</button>
 
+        <button id="zoomButton" class="chip-button" type="button" hidden aria-label="화면 중앙 확대">1×</button>
+        <div id="areaTools" hidden>
+          <button id="selectArea" class="chip-button" type="button">영역 번역</button>
+          <button id="resetArea" class="chip-button" type="button" hidden>전체 사진</button>
+        </div>
+        <dialog id="cropDialog" aria-labelledby="cropTitle">
+          <strong id="cropTitle">다시 읽을 부분을 드래그하세요</strong>
+          <div id="cropBounds"><img id="cropImage" alt="선택 영역을 지정할 사진"><span id="cropBox"></span></div>
+          <div><button id="closeCrop" type="button" class="chip-button">취소</button>
+          <button id="applyCrop" type="button" class="primary-button">선택 영역 번역</button></div>
+        </dialog>
         <div class="stage-bottom">
+          <button id="livePreview" hidden type="button" aria-label="실시간 번역 미리보기 열기">
+            <span id="liveSnippet"></span><b aria-hidden="true">›</b>
+          </button>
           <div class="mode-picker" role="group" aria-label="번역 방식">
             <button id="liveMode" type="button" aria-pressed="true">실시간 누적</button>
             <button id="photoMode" type="button" aria-pressed="false">촬영 후 번역</button>
@@ -90,6 +109,7 @@
       <textarea spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off" id="textInput" rows="4" placeholder="번역할 영어 또는 한국어 문장을 입력하세요"></textarea>
       <button id="textTranslateButton" class="primary-button wide" type="button">텍스트 번역</button>
       <button id="freeChat" class="secondary-button wide" type="button">기기 내 AI와 자유 대화</button>
+      <a id="labLink" class="lab-link" href="./vlm.html">사진 직접 번역 실험 · 로컬 VLM 748MB</a>
       <p class="panel-note">현재 방향의 OCR·번역 모델을 미리 받아두면 오프라인으로 사용할 수 있어요. 번역 모델은 방향당 약 52~54MB입니다.</p>
     </section>
 
@@ -226,6 +246,11 @@
       앱과 모델을 설치하거나 업데이트할 때 인터넷을 사용해요. 사진과 글자는 기기에서 처리해요.
     </footer>
   </main>
-  <script type="module" src="./startup.js"></script>
+  <script type="module">import('./startup.js').catch(() => import('./startup.js?retry=1')).catch(() => {
+    document.getElementById('waitDetail').textContent = '시작 파일을 받지 못했어요. 연결을 확인하고 다시 열어 주세요.';
+    document.getElementById('waitProgress').hidden = true;
+    document.getElementById('cancelButton').hidden = true;
+    document.getElementById('bootRetry').classList.add('visible');
+  });</script>
 </body>
 </html>

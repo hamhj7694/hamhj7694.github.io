@@ -76,7 +76,8 @@ function checkWord(token, prev, next, first, confidence) {
   const valid = [...choices];
   const candidate = valid[0];
   const title = /^[A-Z]/.test(token);
-  const guarded = (title && !first) || /[A-HJ-Z]/.test(token.slice(1)) || names.test(prev) || names.test(next);
+  const guarded =
+    (title && !first) || /[A-HJ-Z]/.test(token.slice(1)) || names.test(prev) || names.test(next);
   const context = grammatical.has(prev) || grammatical.has(next) || words.has(prev) || words.has(next);
   if (guarded || valid.length !== 1 || !context) return { check: true };
   // rn/m, cl/d and vv/w are a common printed two-glyph substitution.
@@ -87,15 +88,31 @@ function checkWord(token, prev, next, first, confidence) {
   return { text: title ? candidate[0].toUpperCase() + candidate.slice(1) : candidate };
 }
 
-// Maintain first OCR, selected source, and translation as separate values.
-// The original words are preserved even after a manual edit.
+// Standalone values have meaning even when their row contains no letters.
+// They must not be reformatted, spell-corrected or translated.
+export function isValue(text) {
+  const s = text.normalize('NFKC').trim();
+  return /\d/.test(s) && /^[\d\s+()\-−–.,:/%#₩$€¥£₹°×=]+$/u.test(s);
+}
+
+// Restore a missing subject/verb space only at a sentence boundary
+// followed by a known complement. Leave names, IDs and all-caps text alone.
+const joinedVerb = /^(It|That|This|There)(is|was)$|^(You|They|We|There|These|Those)(are|were)$/;
+const complement =
+  /^(?:a|an|the|not|no|in|on|at|also|open|closed|available|required|allowed|valid|important|possible|ready|located|recommended|necessary|prohibited|free|only|your|our)$/;
+
+// Keep the initial OCR transcription available after any correction.
 export function proofread(unit, lang = 'eng') {
   const original = unit.original ?? unit.source;
   const why = unit.review ? [unit.review] : [];
   const weak = unit.confidence < 65;
   if (weak) why.push('인식 신뢰도가 낮아요');
+  if (isValue(unit.source)) why.push('숫자는 원본과 대조해 주세요');
   let source = unit.source;
-  if (/(?:[$£€₩¥]\s*\d|\d\s*(?:원|달러|USD\b|KRW\b)|\b\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\b)/i.test(source))
+  if (
+    !isValue(source) &&
+    /(?:[$£€₩¥]\s*\d|\d\s*(?:원|달러|USD\b|KRW\b)|\b\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\b)/i.test(source)
+  )
     why.push('금액·날짜는 원본과 대조해 주세요');
   if (lang === 'eng') {
     const parts = source.split(/(\s+)/);
@@ -107,6 +124,15 @@ export function proofread(unit, lang = 'eng') {
       if (/(?:\d[OoIlS]|[OoIlS]\d)/.test(t) && !/^\d+(st|nd|rd|th)$/i.test(t)) why.push('숫자와 글자 확인');
       if (/^(?:n[o0]t|n[o0]|never|without|cannot|nct|n0t)$/i.test(t) && (weak || /0|nct/i.test(t)))
         why.push('부정 표현 확인');
+      if (
+        !i &&
+        joinedVerb.test(t) &&
+        complement.test(clean[i + 2]) &&
+        parts[i + 2]?.startsWith(clean[i + 2])
+      ) {
+        parts[i] = parts[i].replace(/(is|was|are|were)$/, ' $1');
+        continue;
+      }
       if (looksLikeCode.test(t) || !/^[a-zA-Z]+$/.test(t)) continue;
       const score = unit.scores?.find((w) => core(w.text) === t)?.confidence ?? unit.confidence ?? 100;
       const result = checkWord(t, clean[i - 2], clean[i + 2], !i, score);
@@ -131,6 +157,7 @@ export function proofread(unit, lang = 'eng') {
 // not visual corrections. Keep incompatible readings apart even when the
 // surrounding sentence is long and the edit distance is small.
 export function protectedParts(source) {
+  if (isValue(source)) return source.normalize('NFKC').replace(/\s/g, '');
   return (
     source
       .normalize('NFKC')

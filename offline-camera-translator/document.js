@@ -1,4 +1,4 @@
-import { compatible, protectedParts, proofread } from './correction.js';
+import { compatible, isValue, protectedParts, proofread } from './correction.js';
 
 // Keep OCR evidence, never the camera frames. Coordinates are comparable within
 // a frame only. Across frames we align original text, never its translation.
@@ -15,8 +15,8 @@ const height = (b) => Math.max(0.001, b.y1 - b.y0);
 function separate(a, b) {
   if (!a) return false;
   if (listStart.test(b.source)) return true;
-  const x = a.bbox,
-    y = b.bbox;
+  const x = a.layout,
+    y = b.layout;
   if (!x || !y) return false;
   const h = Math.max(height(x), height(y));
   return (
@@ -42,29 +42,33 @@ function row(line) {
     key,
     confidence: line.confidence ?? 90,
     bbox: line.bbox || null,
+    layout: line.layout || line.bbox || null,
+    lineHeight: line.lineHeight,
     numbers: protectedParts(source),
     negated: /\b(?:not|never|no|without)\b|n['’]t\b|않|없|금지/i.test(source)
   };
 }
+// Sort and group in the deskewed plane. The axis-aligned display boxes
+// grow with the length of tilted lines and can overlap the following row.
 function ordered(lines) {
   const rows = lines.map(row).filter((l) => l.key);
   rows.sort((a, b) => {
-    const x = a.bbox,
-      y = b.bbox;
+    const x = a.layout,
+      y = b.layout;
     if (!x || !y) return 0;
     if (Math.abs(x.y0 - y.y0) < 0.5 * Math.min(height(x), height(y))) return x.x0 - y.x0;
     return x.y0 - y.y0;
   });
   // Require a continuous gutter with several overlapping rows on each side.
-  if (rows.length >= 6 && rows.every((r) => r.bbox)) {
-    const byX = [...rows].sort((a, b) => a.bbox.x0 - b.bbox.x0);
+  if (rows.length >= 6 && rows.every((r) => r.layout)) {
+    const byX = [...rows].sort((a, b) => a.layout.x0 - b.layout.x0);
     let edge = 0;
     for (let i = 0; i < byX.length - 1; i++) {
-      edge = Math.max(edge, byX[i].bbox.x1);
-      if (i < 2 || byX.length - i < 4 || byX[i + 1].bbox.x0 - edge < 0.055) continue;
-      const a = rows.filter((l) => l.bbox.x1 <= edge),
-        b = rows.filter((l) => l.bbox.x0 > edge);
-      if (a.at(-1).bbox.y0 <= b[0].bbox.y1 || b.at(-1).bbox.y0 <= a[0].bbox.y1) continue;
+      edge = Math.max(edge, byX[i].layout.x1);
+      if (i < 2 || byX.length - i < 4 || byX[i + 1].layout.x0 - edge < 0.055) continue;
+      const a = rows.filter((l) => l.layout.x1 <= edge),
+        b = rows.filter((l) => l.layout.x0 > edge);
+      if (a.at(-1).layout.y0 <= b[0].layout.y1 || b.at(-1).layout.y0 <= a[0].layout.y1) continue;
       rows.splice(0, rows.length, ...a, ...b);
       break;
     }
@@ -110,7 +114,9 @@ function better(a, b) {
   if (a.manual) return a;
   const votes = [...(a.votes || [a.source]), ...(b.votes || [b.source])].slice(-5);
   const score = (l) =>
-    l.confidence + (finished(l.source) ? 3 : 0) + Math.min(2, votes.filter((v) => v === l.source).length - 1) * 7;
+    l.confidence +
+    (finished(l.source) ? 3 : 0) +
+    Math.min(2, votes.filter((v) => v === l.source).length - 1) * 7;
   const change = a.source !== b.source && score(b) > score(a) + 2;
   if (!change) return { ...a, votes };
   return { ...b, original: a.original, gap: a.gap, id: a.id, votes };
@@ -176,7 +182,8 @@ function align(old, incoming) {
       return null;
   }
   // Do not transpose or splice contradictory passages between two anchors.
-  if (!full && ((first.i && first.j) || (last.i < old.length - 1 && last.j < incoming.length - 1))) return null;
+  if (!full && ((first.i && first.j) || (last.i < old.length - 1 && last.j < incoming.length - 1)))
+    return null;
   const out = [];
   let oi = 0,
     ni = 0;
@@ -205,7 +212,7 @@ function align(old, incoming) {
 // A close-up may split one printed line horizontally. Require a distinctive
 // sequence at both edges, never just the last word or an article.
 function overlap(a, b) {
-  if (finished(a.source) || a.manual || b.manual) return null;
+  if (isValue(a.source) || isValue(b.source) || finished(a.source) || a.manual || b.manual) return null;
   const left = a.source.split(' '),
     right = b.source.split(' ');
   for (let n = Math.min(left.length, right.length) - 1; n >= 2; n--) {
@@ -233,7 +240,8 @@ function connect(a, b) {
 }
 
 function continues(a, b, lang) {
-  if (!a || b.gap || finished(a.source) || listStart.test(b.source)) return false;
+  if (!a || isValue(a.source) || isValue(b.source) || b.gap || finished(a.source) || listStart.test(b.source))
+    return false;
   if (/[,:;(\-–—“]$/.test(a.source) || abbreviation.test(a.source)) return true;
   if (lang === 'kor')
     return !/(?:니다|세요|해요|시오|입니다|됩니다|있음|없음|금지|주의|입구|출구)$/.test(a.source);
@@ -279,7 +287,7 @@ function units(rows, lang, photo) {
         scores: [...l.scores],
         review: l.review,
         bbox: photo ? l.bbox : null,
-        lineHeight: photo && l.bbox ? height(l.bbox) : 0,
+        lineHeight: photo && l.bbox ? l.lineHeight || height(l.bbox) : 0,
         paragraph: l.gap || i === 0
       });
     }

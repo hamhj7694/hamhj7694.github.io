@@ -1,4 +1,5 @@
-import { compatible, proofread } from './correction.js';
+import { pageView, enhance } from './page.js';
+import { compatible, isValue, proofread } from './correction.js';
 
 // Coordinates are fractions of the complete displayed image, including for
 // a crop recognized at a higher resolution.
@@ -22,15 +23,18 @@ export function canvasToBlob(canvas, type = 'image/png') {
   );
 }
 
-export async function imageToCanvas(blob, maxSide = 2800) {
+export async function imageToCanvas(blob, maxSide = 3000, crop) {
   const bitmap = await createImageBitmap(blob);
   try {
-    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
-    const canvas = canvasOf(bitmap.width * scale, bitmap.height * scale);
+    const { x, y, width, height } = crop
+      ? crop(bitmap.width, bitmap.height)
+      : { x: 0, y: 0, width: bitmap.width, height: bitmap.height };
+    const scale = Math.min(1, maxSide / Math.max(width, height));
+    const canvas = canvasOf(width * scale, height * scale);
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, x, y, width, height, 0, 0, canvas.width, canvas.height);
     return canvas;
   } finally {
     bitmap.close();
@@ -42,8 +46,9 @@ export function videoCrop(video, frame) {
     vh = video.videoHeight;
   if (!vw || !vh || video.readyState < 2) throw new Error('카메라 영상이 아직 도착하지 않았어요.');
   const aspect = frame.clientWidth / frame.clientHeight;
-  const width = Math.min(vw, vh * aspect);
-  const height = Math.min(vh, vw / aspect);
+  const zoom = Number(video.dataset?.cropZoom) || 1;
+  const width = Math.min(vw, vh * aspect) / zoom;
+  const height = Math.min(vh, vw / aspect) / zoom;
   return { x: (vw - width) / 2, y: (vh - height) / 2, width, height };
 }
 
@@ -69,8 +74,10 @@ function enlarged(canvas, rect, maxSide, maxPixels, contrast) {
   return out;
 }
 
-function normalize(data, canvas, rect) {
-  const blocks = (data.blocks || []).flatMap((block) => (block.paragraphs || []).flatMap((p) => p.lines || []));
+export function normalize(data, canvas, rect = FULL) {
+  const blocks = (data.blocks || []).flatMap((block) =>
+    (block.paragraphs || []).flatMap((p) => p.lines || [])
+  );
   const lines = blocks.length
     ? blocks
     : (data.text || '').split(/\n+/).map((text) => ({
@@ -93,6 +100,7 @@ function normalize(data, canvas, rect) {
     }))
     .filter((line) => {
       const chars = line.source.match(/[A-Za-z가-힣]/g)?.length || 0;
+      if (!chars && isValue(line.source)) return line.confidence >= (/^\d$/.test(line.source) ? 60 : 25);
       return chars > 0 && line.confidence >= (chars === 1 ? 65 : 25);
     })
     .slice(0, 60);
@@ -127,6 +135,7 @@ export function suspectReading(raw, lines, lang) {
   const letters = lang === 'eng' ? /[a-z]/gi : /[가-힣]/g;
   if (!text || text.replace(/\s/g, '').length < 3) return false;
   if (!lines.length) return true;
+  if (lines.some((l) => isValue(l.source) && l.confidence >= 55) && isValue(text)) return false;
   if (lines.some((l) => l.confidence >= 60 && (l.source.match(letters)?.length || 0) >= 1)) return false;
   const compact = text.replace(/\s/g, '');
   const words = lang === 'eng' ? /[a-z]{3,}/i : /[가-힣]{2,}/;
@@ -151,6 +160,7 @@ async function read(engine, canvas, rect, mode, ctx) {
     ctx.suspect = true;
     lines = [];
   }
+  if (lines.length === 60) ctx.truncated = true;
   ctx.record(data, lines, canvas, Math.round(performance.now() - started));
   return lines;
 }
@@ -159,22 +169,58 @@ async function read(engine, canvas, rect, mode, ctx) {
 // on misses. It spans the width of a portrait view so words stay together.
 const strips = [0.28, 0, 0.56].map((y) => ({ x: 0, y, w: 1, h: 0.44 }));
 
-export async function scanLive(engine, canvas, misses, ctx, tiny = false) {
-  ctx.suspect = false;
-  const sparse = engine.lang === 'kor' ? 6 : 11;
-  const frame = tiny
-    ? enlarged(canvas, FULL, 2240, 2400000, true)
-    : enlarged(canvas, FULL, 1660, 1450000, misses % 2 === 1);
-  const alternate = sparse === 6 ? 11 : 6;
-  const lines = await read(engine, frame, FULL, misses % 3 === 2 ? alternate : sparse, ctx);
-  if (lines.length || (ctx.suspect && !misses)) return lines;
-  const rect = strips[misses % strips.length];
-  const tile = enlarged(canvas, rect, 1640, 1500000, true);
-  return read(engine, tile, rect, 6, ctx);
+function quality(lines) {
+  if (!lines.length) return 0;
+  const chars = lines.reduce((sum, l) => sum + l.source.length, 0);
+  const mean = lines.reduce((sum, l) => sum + l.source.length * l.confidence, 0) / Math.max(1, chars);
+  return mean * Math.min(1, 0.55 + chars / 60);
 }
 
-async function photoLines(engine, canvas, ctx) {
-  const first = engine.lang === 'kor' ? 6 : 11;
+function smallPrint(lines, frame) {
+  const heights = lines
+    .filter((l) => l.bbox)
+    .map((l) => (l.bbox.y1 - l.bbox.y0) * frame.height)
+    .sort((a, b) => a - b);
+  return heights.length && heights[Math.floor(heights.length / 3)] < 16;
+}
+
+function preparePage(canvas, ctx) {
+  const view = pageView(canvas);
+  ctx.page?.(view);
+  return view;
+}
+
+export async function scanLive(engine, canvas, misses, ctx, tiny = false) {
+  ctx.truncated = ctx.suspect = false;
+  const page = preparePage(canvas, ctx);
+  const image = page.image;
+  const sparse = engine.lang === 'kor' || page.block ? 6 : 11;
+  const alternate = sparse === 6 ? 11 : 6;
+  const mode = misses % 3 === 2 ? alternate : sparse;
+  const frame = tiny
+    ? enlarged(image, FULL, 2320, 2500000, false)
+    : enlarged(image, FULL, 1660, 1450000, misses % 2 === 1);
+  let lines = await read(engine, frame, FULL, mode, ctx);
+  const small = smallPrint(lines, frame);
+  // Resolve a weak first read on the SAME frame before the document sees it.
+  // Otherwise a better pass can look like a new page and duplicate the text.
+  if (lines.length && ((!tiny && small) || quality(lines) < 68)) {
+    ctx.refining?.();
+    const detail = enlarged(image, FULL, 2400, 2600000, false);
+    if (!small || tiny) enhance(detail);
+    const retry = await read(engine, detail, FULL, mode === 6 ? 11 : 6, ctx);
+    if (quality(retry) > quality(lines) && retry.length >= lines.length * 0.5) lines = retry;
+  }
+  if (!lines.length && !(ctx.suspect && !misses)) {
+    const rect = strips[misses % strips.length];
+    const tile = enlarged(image, rect, 1640, 1500000, true);
+    lines = await read(engine, tile, rect, 6, ctx);
+  }
+  return page.restore(lines);
+}
+
+async function photoLines(engine, canvas, ctx, block) {
+  const first = engine.lang === 'kor' || block ? 6 : 11;
   ctx.report('사진 속 글자를 읽는 중…');
   const frame = enlarged(canvas, FULL, 2500, 3400000, false);
   const found = await read(engine, frame, FULL, first, ctx);
@@ -182,7 +228,11 @@ async function photoLines(engine, canvas, ctx) {
   if (found.length && !small && found.every((line) => line.confidence >= 75)) return readingOrder(found);
 
   ctx.report('대비를 높여 다시 읽는 중…');
-  merge(found, await read(engine, enlarged(canvas, FULL, 2600, 3600000, true), FULL, first === 6 ? 11 : 6, ctx));
+  const second = enhance(enlarged(canvas, FULL, 2600, 3600000, false));
+  const alternate = await read(engine, second, FULL, first === 6 ? 11 : 6, ctx);
+  if (quality(alternate) > quality(found) + 6 && alternate.length >= found.length * 0.8) {
+    found.splice(0, found.length, ...alternate);
+  } else if (!found.length || quality(alternate) >= quality(found) - 12) merge(found, alternate);
   if (found.length && !small) return readingOrder(found);
 
   const rects =
@@ -211,14 +261,19 @@ function reconcile(current, candidate) {
     current.review = '다시 읽은 내용이 달라요';
     return;
   }
-  if (candidate.confidence <= current.confidence + 8 || candidate.source.length < current.source.length * 0.85)
+  if (
+    candidate.confidence <= current.confidence + 8 ||
+    candidate.source.length < current.source.length * 0.85
+  )
     return;
   const original = current.original || current.source;
   Object.assign(current, candidate, { original });
 }
 
-export async function scanPhoto(engine, canvas, ctx) {
-  const lines = await photoLines(engine, canvas, ctx);
+export async function scanPhoto(engine, input, ctx) {
+  const page = preparePage(input, ctx);
+  const canvas = page.image;
+  const lines = await photoLines(engine, canvas, ctx, page.block);
   const uncertain = lines
     .filter(
       (l) =>
@@ -244,7 +299,7 @@ export async function scanPhoto(engine, canvas, ctx) {
     if (other.source.length > 1.16 * line.source.length + 1) continue;
     reconcile(line, { ...other, bbox: line.bbox });
   }
-  return lines;
+  return page.restore(lines);
 }
 
 // Sample the visible region cheaply before encoding a full OCR input. Allow
@@ -267,7 +322,7 @@ export function frameChanged(video, frame, ctx) {
     }
   }
   if (!state.prev || changed >= 8) state.stable = 0;
-  else if (++state.stable >= 2 && performance.now() - state.last < 3400) return false;
+  else if (++state.stable >= 2 && performance.now() - state.last < (ctx.confirm ? 850 : 3400)) return false;
   state.prev = image;
   state.last = performance.now();
   return true;

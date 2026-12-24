@@ -2,7 +2,7 @@ import { stored, BYTES } from './storage.js';
 
 // Each open dialog owns its runtime. Destroying the frame interrupts native
 // generation, including prefill when no tokens have yet been emitted.
-export function createRuntime() {
+export function createRuntime(visionPack) {
   let frame, port, installer, expire, active;
   function release() {
     clearTimeout(expire);
@@ -28,11 +28,11 @@ export function createRuntime() {
         installer,
         signal,
         (data) => {
-          if (data.bytes != null) progress(data.bytes / BYTES);
+          if (data.bytes != null) progress(data.bytes / (visionPack?.bytes ?? BYTES));
           return data.done;
         },
         '설치가 지연되고 있어요. 연결을 확인하고 다시 시도해 주세요.',
-        () => installer.postMessage('install')
+        () => (visionPack ? installer.postMessage('install-vision') : installer.postMessage('install'))
       );
     } finally {
       if (!signal.aborted) {
@@ -47,8 +47,11 @@ export function createRuntime() {
     const { signal } = active;
     try {
       if (!port) {
-        const files = await stored(signal, true, (p) =>
-          report('설치 파일 확인 중 · ' + Math.round(p * 100) + '%')
+        const files = await stored(
+          signal,
+          true,
+          (p) => report('설치 파일 확인 중 · ' + Math.round(p * 100) + '%'),
+          visionPack
         );
         signal.throwIfAborted();
         if (!files) throw new Error('모델 파일을 확인할 수 없어요. 다시 설치해 주세요.');
@@ -77,7 +80,7 @@ export function createRuntime() {
         );
       }
       signal.throwIfAborted();
-      report('이 기기에서 답변을 쓰고 있어요…');
+      report(visionPack ? '사진을 읽고 번역 중' : '이 기기에서 답변을 쓰고 있어요…');
       const result = await listen(
         port,
         signal,
@@ -86,7 +89,8 @@ export function createRuntime() {
           return data.done;
         },
         '응답 시간이 초과됐어요. 더 짧은 문장으로 시도해 주세요.',
-        () => port.postMessage({ messages })
+        () => port.postMessage({ messages }),
+        visionPack ? 480000 : 90000
       );
       expire = setTimeout(release, 90000);
       return result;
@@ -97,12 +101,12 @@ export function createRuntime() {
   }
   return { stop, install, answer };
 }
-function listen(target, signal, receive, timeoutMessage, start) {
+function listen(target, signal, receive, timeoutMessage, start, idleMs = 90000) {
   return new Promise((resolve, reject) => {
     let timer;
     const timeout = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => finish(null, new Error(timeoutMessage)), 90000);
+      timer = setTimeout(() => finish(null, new Error(timeoutMessage)), idleMs);
     };
     function abort() {
       finish(null, signal.reason);

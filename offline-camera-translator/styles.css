@@ -251,3 +251,36 @@ body:has(#aiDialog[open]) { overflow:hidden; }
 .ai-preview button+button { border-top:1px solid #e5ebef; }
 .ai-preview button span:first-child { color:#0d736c; font-size:12px; font-weight:700; font-variant-numeric:tabular-nums; }
 .ai-preview button span+span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+.lab { background:#f4f8f8; }
+.lab main { max-width:540px; margin:auto; padding:32px 20px; line-height:1.55; word-break:keep-all; }
+.lab a,.lab #state { color:#0f766e; font-weight:700; }
+.lab h1 { font-size:25px; letter-spacing:-.04em; }
+.lab small { font-size:13px; color:#0f766e; border:1px solid #a3d5d1; border-radius:18px; padding:3px 9px; vertical-align:middle; }
+.lab .warning,.lab #instructions { color:#475569; font-size:14px; }
+.lab .warning { border-radius:12px; background:#fef1d8; padding:12px; color:#743d09; }
+.lab .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:12px 0; }
+.lab #picture { display:block; max-width:100%; max-height:32vh; margin:auto; border-radius:8px; }
+.lab #answer { white-space:pre-wrap; overflow-wrap:anywhere; background:white; border:1px solid #dbe3ee; padding:18px; border-radius:14px; margin-top:16px; }
+.lab footer { margin-top:28px; border-top:1px solid #dbe3ee; padding-top:16px; }
+.lab footer button { padding:8px 0; color:#475569; background:none; border:0; text-decoration:underline; }
+
+#bootRetry { color:#93f1dd; font-size:14px; }
+#bootRetry:not(.visible) { animation:reveal-retry 12s step-end both; }
+@keyframes reveal-retry { from {visibility:hidden} to {visibility:visible} }
+.lab-link { display:block; margin-top:14px; color:var(--accent); font-size:14px; text-align:center; }
+#zoomButton,#areaTools { position:absolute; z-index:5; top:calc(env(safe-area-inset-top) + 106px); left:12px; }
+#zoomButton { min-width:46px; min-height:44px; font-variant-numeric:tabular-nums; }
+#cropDialog { background:#08141e; color:white; padding:12px; border:0; text-align:center; border-radius:18px; width:min(96vw,690px); max-width:100%; }
+#cropDialog::backdrop { background:#020617f0; }
+#cropDialog strong { font-size:15px; }
+#cropBounds { position:relative; width:fit-content; margin:12px auto; cursor:crosshair; touch-action:none; overflow:hidden; user-select:none; }
+#cropImage { display:block; max-width:100%; max-height:65dvh; pointer-events:none; }
+#cropBox { position:absolute; border:2px solid #14b8a6; box-shadow:0 0 0 100vmax #0009; pointer-events:none; }
+#cropDialog button { border-radius:12px; padding:10px 18px; }
+#livePreview { display:flex; align-items:center; gap:10px; justify-content:space-between; width:min(96%,480px); background:#08141eee; color:#fff; border:1px solid #a9c8c777; border-radius:16px; padding:10px 14px; text-align:left; font-size:15px; font-weight:550; line-height:1.45; white-space:normal; }
+#livePreview b { color:#93f1dd; font-size:24px; }
+#liveSnippet { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
+@media (max-height:510px) and (orientation:landscape) {
+  #livePreview { position:fixed; bottom:10px; left:12px; width:calc(100vw - 160px); }
+}

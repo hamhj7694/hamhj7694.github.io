@@ -1,10 +1,13 @@
 import { LocalEngine, bounded, errorText } from './engines.js';
 import { canvasToBlob, imageToCanvas, visibleVideoCanvas, videoCrop, frameChanged, scanLive, scanPhoto } from './vision.js';
 
+import { isValue } from './correction.js';
 import { ScanDocument, photoUnits } from './document.js';
 import { installExports, wrapText } from './exports.js';
 
-const VERSION = 'v10-local-ai';
+import { areaPicker, captureStill, requestCamera } from './camera.js';
+
+const VERSION = 'v11-camera-recovery';
 const documents = new Map();
 let readingDoc = null, parallel = false, typeSize = 16;
 try { typeSize = Number(localStorage.getItem('camera-reader-font')) || 16; } catch {}
@@ -27,7 +30,7 @@ try { if (localStorage.getItem('direction') === 'ko-en') direction = 'ko-en'; } 
 let mode = 'live';
 let stream = null, previewMode = false, previewURL;
 let currentOriginal = '', currentTranslation = '', currentPairs = [], currentEngine = '';
-let currentImageBlob = null, liveItems = [], selectedIndex = -1, imageSize;
+let fullPhoto = null, currentImageBlob = null, liveItems = [], selectedIndex = -1, imageSize;
 let activeJob, liveTimer, busyJob, retry, preparing = false;
 let misses = 0, manualDirection = false, lastAutoCheck = 0, autoChecking = false;
 const logs = [];
@@ -46,6 +49,7 @@ function showDiagnostics() {
     '상태  ' + els.liveStatus.textContent,
     '화면  ' + els.frame.clientWidth + '×' + els.frame.clientHeight,
     '카메라  ' + stats.video + '  /  표시 영역  ' + stats.crop,
+    '사진 보정  ' + (stats.page || '—'),
     'OCR 입력  ' + stats.input,
     '번역  ' + (engine.translator?.name || '준비 전'),
     '앱 캐시  ' + stats.sw,
@@ -82,6 +86,11 @@ function beginJob(kind = 'idle') {
   activeJob = {
     controller, signal, kind,
     report(text, ratio) { if (!signal.aborted) setProgress(text, ratio); },
+    page({image,angle,cropped}) {
+      if (!signal.aborted) stats.page = image.width + '×' + image.height +
+        (cropped ? ' · 여백 제거' : '') + (angle ? ' · 기울기 ' + angle.toFixed(1) + '°' : '');
+    },
+    refining() { if (!signal.aborted && !currentPairs.length) setLiveStatus('작은 글씨와 흐린 부분 재확인 중…', 'busy'); },
     record(data, lines, canvas, ms) {
       if (signal.aborted) return;
       stats.input = `${canvas.width}×${canvas.height} · ${ms} ms · ${lines.length}줄 통과`;
@@ -113,6 +122,10 @@ function controls() {
   els.cameraButton.disabled = preparing && !previewMode;
   els.captureButton.disabled = preparing || (!previewMode && !stream);
   els.prepareButton.disabled = preparing;
+  $('zoomButton').hidden = preparing || !stream || previewMode;
+  $('areaTools').hidden = preparing || !previewMode || !currentImageBlob || !els.placeholder.hidden;
+  $('resetArea').hidden = !fullPhoto || fullPhoto === currentImageBlob;
+  if (preparing || previewMode || !stream || mode !== 'live') hidePreview();
   $('overlayToggle').hidden = !previewMode || !liveItems.length || preparing;
   const shoot = mode === 'photo' && !previewMode;
   const rescan = previewMode && !liveItems.length && !preparing;
@@ -152,6 +165,7 @@ function idle(title, detail, action, failed = false) {
 }
 function fail(ctx, stage, error, action) {
   if (ctx.signal.aborted) return;
+  stage = ctx.stage || stage;
   const detail = errorText(error);
   log(stage + ' · ' + detail);
   beginJob();
@@ -163,18 +177,22 @@ function fail(ctx, stage, error, action) {
 function releaseCamera() {
   stream?.getTracks().forEach(track => track.stop());
   stream = null;
+  els.video.dataset.cropZoom = '1';
+  els.video.style.transform = '';
+  $('zoomButton').textContent = '1×';
   els.video.srcObject = null;
 }
 function clearPhoto() {
   if (previewURL) URL.revokeObjectURL(previewURL);
   previewURL = null;
-  currentImageBlob = null;
+  fullPhoto = currentImageBlob = null;
   previewMode = false;
   els.preview.hidden = true;
   els.preview.removeAttribute('src');
   els.video.hidden = false;
 }
 function clearResults() {
+  hidePreview();
   readingDoc = null;
   els.pairsResult.replaceChildren();
   els.originalEditor.value = '';
@@ -182,7 +200,7 @@ function clearResults() {
   currentEngine = '';
   setCurrentFromItems([]);
   els.resultCard.hidden = true;
-  stats.raw = stats.recognized = $('diagnosisText').textContent = '';
+  stats.page = stats.raw = stats.recognized = $('diagnosisText').textContent = '';
 }
 function stopCamera() {
   beginJob();
@@ -196,26 +214,20 @@ async function prepare(ctx) {
   // Let an interrupted recognition release its old worker before reusing it.
   await Promise.resolve();
   ctx.signal.throwIfAborted();
+  ctx.stage = '글자 인식 준비 실패';
   await engine.prepareOcr({ ...ctx, install: !ctx.cacheOnly });
+  ctx.stage = '번역 모델 준비 실패';
   ctx.signal.throwIfAborted();
   await engine.prepareTranslation({ ...ctx, install: !ctx.cacheOnly });
+  ctx.stage = '';
   ctx.signal.throwIfAborted();
 }
 
 async function openVideo(ctx) {
   const { signal } = ctx;
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('이 브라우저에서 카메라를 열 수 없어요. 기본 카메라 또는 사진을 선택해 주세요.');
   if (!stream) {
-    const pending = navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } },
-      audio: false
-    });
-    try {
-      stream = await bounded(pending, 45000, '카메라 권한 확인', signal);
-    } catch (e) {
-      pending.then(late => late.getTracks().forEach(t => t.stop()), () => {});
-      throw e;
-    }
+    stream = await requestCamera(navigator.mediaDevices, ctx, log);
+    if (signal.aborted) { releaseCamera(); signal.throwIfAborted(); }
     const [track] = stream.getVideoTracks();
     if (track.getCapabilities?.()?.focusMode?.includes('continuous')) {
       track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] })
@@ -233,6 +245,20 @@ async function openVideo(ctx) {
   signal.throwIfAborted();
   recordVideoSize();
 }
+$('zoomButton').onclick = () => {
+  const video = els.video;
+  const previous = Number(video.dataset.cropZoom) || 1;
+  const zoom = previous === 1 ? 1.5 : previous === 1.5 ? 2 : 1;
+  video.dataset.cropZoom = zoom;
+  video.style.transform = 'scale(' + zoom + ')';
+  $('zoomButton').textContent = zoom + '×';
+  recordVideoSize();
+  if (mode === 'live') {
+    activeJob.motion = null;
+    hidePreview();
+    scheduleLiveScan(100);
+  }
+};
 function recordVideoSize() {
   const crop = videoCrop(els.video, els.frame);
   stats.video = els.video.videoWidth + '×' + els.video.videoHeight;
@@ -262,7 +288,7 @@ async function startCamera(cacheOnly = false) {
       scheduleLiveScan(200);
     } else setProgress('촬영 준비 완료 · 촬영을 누르면 번역해요', 1);
   } catch (e) {
-    if (e.name === 'NotAllowedError') e = new Error('카메라 권한이 거부됐어요 (NotAllowedError). 권한을 허용하거나 사진을 선택해 주세요.');
+    if (stage === '카메라 열기 실패' && e.name === 'NotAllowedError') e = new Error('카메라 권한이 거부됐어요 (NotAllowedError). 권한을 허용하거나 사진을 선택해 주세요.');
     fail(ctx, stage, e, startCamera);
   }
 }
@@ -413,6 +439,26 @@ function showDocument(doc) {
   setCurrentFromItems(doc.pairs);
 }
 
+function hidePreview() {
+  $('livePreview').hidden = true;
+  $('liveSnippet').textContent = '';
+}
+function previewTranslation(doc, lines) {
+  if (!doc.pairs.length || mode !== 'live' || !stream || preparing || previewMode) return hidePreview();
+  // Match what is in the viewfinder even when revisiting an older page.
+  const key = text => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const visible = key(lines.map(l => l.source).join(' '));
+  const matches = doc.pairs.filter(p => {
+    const source = p.original || p.source;
+    const subject = key(source);
+    if (isValue(source) || subject.length < 4) return lines.some(line => line.source === source);
+    return subject && (visible.includes(subject) || (visible.length > 5 && subject.includes(visible)));
+  });
+  if (!matches.length) return hidePreview();
+  $('liveSnippet').textContent = matches.slice(0,3).map(p => p.target).join(' ');
+  $('livePreview').hidden = false;
+}
+$('livePreview').onclick = openReader;
 function syncResultButton() {
   const button = els.textButton;
   button.hidden = !currentPairs.length;
@@ -714,10 +760,13 @@ async function liveScan(ctx) {
     if (!frameChanged(els.video, els.frame, ctx)) return;
     recordVideoSize();
     const doc = openDocument();
+    if (!doc.pairs.length && !misses) setLiveStatus('화면에서 글자를 읽는 중…', 'busy');
     const frame = visibleVideoCanvas(els.video, els.frame, 2240);
     const lines = await scanLive(engine, frame, misses, ctx, doc.tiny);
     if (!scanning(ctx)) return;
+    ctx.confirm = !lines.length && misses < 3;
     if (!lines.length) {
+      hidePreview();
       doc.scan.pending = [];
       misses++;
       if (doc.pairs.length) {
@@ -731,11 +780,15 @@ async function liveScan(ctx) {
       return;
     }
     misses = 0;
-    doc.tiny = lines.some(({ bbox: b }) => b && (b.y1 - b.y0) * frame.height < 14);
+    doc.tiny = lines.some(({ bbox: b, lineHeight }) => b && (lineHeight || b.y1 - b.y0) * frame.height < 14);
     const result = doc.scan.ingest(lines);
+    const hint = ctx.truncated ? '긴 문서 · 아래쪽을 이어서 비춰 주세요' :
+      lines.filter(l => l.confidence < 65).length > lines.length / 3 ? '흐린 글씨 · 가까이 비추거나 촬영해 주세요' : '';
+    ctx.confirm = result === 'pending';
     if (doc.scan.revision === doc.revision) {
+      previewTranslation(doc, lines);
       if (result === 'pending') setLiveStatus('글자를 다시 확인하는 중…', 'busy');
-      else if (doc.pairs.length) setLiveStatus('이미 읽은 부분 · ' + doc.pairs.length + '문장 유지');
+      else if (doc.pairs.length) setLiveStatus(hint || '이미 읽은 부분 · ' + doc.pairs.length + '문장 유지');
       return;
     }
     stage = '실시간 번역 실패';
@@ -757,7 +810,8 @@ async function liveScan(ctx) {
     doc.revision = doc.scan.revision;
     doc.engine = engine.translator.name;
     showDocument(doc);
-    setLiveStatus(
+    previewTranslation(doc, lines);
+    setLiveStatus(hint ||
       '누적 번역 · ' +
         doc.pairs.length +
         '문장' +
@@ -771,7 +825,11 @@ async function liveScan(ctx) {
   }
 }
 
-async function processImage(blob, cacheOnly = false) {
+const choose = areaPicker($, blob => processImage(blob, false, fullPhoto),
+  e => setLiveStatus('영역 선택 실패 · ' + errorText(e), 'error'));
+$('selectArea').onclick = () => choose(previewURL, currentImageBlob);
+$('resetArea').onclick = () => processImage(fullPhoto);
+async function processImage(blob, cacheOnly = false, original = blob === currentImageBlob ? fullPhoto : blob) {
   if (!blob) return;
   const ctx = beginJob('photo');
   ctx.cacheOnly = cacheOnly;
@@ -780,6 +838,7 @@ async function processImage(blob, cacheOnly = false) {
   clearResults();
   mode = 'photo';
   previewMode = true;
+  fullPhoto = original;
   currentImageBlob = blob;
   previewURL = URL.createObjectURL(blob);
   els.preview.src = previewURL;
@@ -803,7 +862,7 @@ async function processImage(blob, cacheOnly = false) {
     }
     if (!lines.length) {
       ready();
-      setLiveStatus('글자가 안 보여요 · 방향을 바꾸거나 더 가까이 촬영해 주세요', 'error');
+      setLiveStatus('글자가 안 보여요 · 영역 번역으로 글자만 선택해 주세요', 'error');
       log('사진 인식 · 통과한 글자 없음');
       return;
     }
@@ -820,18 +879,20 @@ async function processImage(blob, cacheOnly = false) {
       $('overlayToggle').setAttribute('aria-pressed', 'false');
     }
     ready();
-    setProgress(`사진 번역 완료 · ${items.length}개 항목`, 1);
+    const uncertain = lines.filter(line => line.confidence < 65 || line.review).length;
+    setProgress(ctx.truncated ? '사진 번역 완료 · 최대 60줄까지 읽었어요. 나머지는 영역 번역을 이용하세요' : uncertain ? '사진 번역 완료 · 흐린 부분은 영역 번역으로 확인하세요' :
+      `사진 번역 완료 · ${items.length}개 항목`, 1);
+    if (items.length > 9) openReader();
   } catch (e) { fail(ctx, stage, e, () => processImage(blob)); }
 }
 
 async function takePhoto() {
   const ctx = beginJob();
   try {
-    const canvas = visibleVideoCanvas(els.video, els.frame);
-    els.captureButton.disabled = true;
-    els.video.pause();
+    preparing = true;
+    controls();
     setLiveStatus('촬영한 사진을 여는 중…', 'busy');
-    const blob = await bounded(canvasToBlob(canvas), 10000, '사진 처리', ctx.signal);
+    const blob = await captureStill(els.video, els.frame, stream.getVideoTracks()[0], ctx.signal, log);
     ctx.signal.throwIfAborted();
     await processImage(blob);
   } catch (e) { fail(ctx, '촬영 실패', e, startCamera); }
@@ -978,6 +1039,12 @@ $('closeResultButton').onclick = closeReader;
 els.toolsButton.onclick = () => {
   els.toolsCard.hidden = false;
   els.historyCard.hidden = true;
+};
+$('labLink').onclick = event => {
+  if ((currentImageBlob || currentPairs.length || [...documents.values()].some(d => d.pairs.length)) &&
+      !confirm('실험 화면으로 이동하면 저장하지 않은 사진과 번역문은 사라져요. 이동할까요?')) {
+    event.preventDefault();
+  }
 };
 $('closeToolsButton').onclick = () => {
   els.toolsCard.hidden = true;
@@ -1140,7 +1207,7 @@ if ('serviceWorker' in navigator) {
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (controlled && !reloading) {
-      if ($('aiDialog').open || currentPairs.length || [...documents.values()].some(doc => doc.pairs.length)) {
+      if ($('aiDialog').open || currentImageBlob || currentPairs.length || [...documents.values()].some(doc => doc.pairs.length)) {
         log('업데이트 설치 완료 · 다음에 열 때 새 버전을 사용해요.');
       } else {
         reloading = true;

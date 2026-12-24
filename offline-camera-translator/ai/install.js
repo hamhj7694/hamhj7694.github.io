@@ -71,11 +71,12 @@ async function fill(writer, asset, url) {
 }
 
 self.onmessage = async ({ data }) => {
-  if (data !== 'install') return;
+  if (data !== 'install' && data !== 'install-vision') return;
   self.onmessage = null;
   try {
-    const dir = await directory(true);
-    for (const asset of FILES) {
+    const pack = data === 'install-vision' ? (await import('./vision-manifest.js')).visionPack : null;
+    const dir = await directory(true, pack?.scope);
+    for (const asset of pack?.files ?? FILES) {
       const handle = await dir.getFileHandle(asset.name, { create: true });
       const writer = await handle.createSyncAccessHandle();
       try {
