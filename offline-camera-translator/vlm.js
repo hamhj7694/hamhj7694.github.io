@@ -14,8 +14,16 @@ let english = true,
   installed = false;
 const picture = $('picture');
 const answer = $('answer');
-if ('serviceWorker' in navigator)
+if ('serviceWorker' in navigator) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return;
+    // Never lose the picture or interrupt a model install/generation.
+    if (!job && picture.hidden) location.reload();
+    else $('revision').textContent = '새 버전 설치됨 · 다음에 다시 열어 주세요.';
+  }, { once: true });
   navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
 
 function controls() {
   $('install').hidden = $('instructions').hidden = installed;

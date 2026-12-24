@@ -240,3 +240,26 @@ test('a direct visual translation must expose omissions, truncation and mismatch
   const sample = photoResult('```\nNo entry\n```\n\n```\n한국어\n출입 금지\n```', true, false);
   assert.equal(sample.text, '인식한 원문\nNo entry\n\n번역\n출입 금지');
 });
+
+test('switching modes while a frame is encoding leaves no late worker message', async () => {
+  const engine = new LocalEngine('en-ko', () => {});
+  let finish;
+  let sent = 0, closed = 0;
+  const canvas = { toBlob(done) { finish = done; } };
+  engine.ocr = {
+    recognize: async () => { sent++; return {data:{}}; },
+    terminate() { closed++; }
+  };
+  const controller = new AbortController();
+  const pending = engine.recognize(canvas, 6, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  finish(new Blob(['delayed frame']));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(sent,0);
+  assert.equal(closed,0);
+  const later = engine.recognize(canvas, 6, ctx().signal);
+  finish(new Blob(['next frame']));
+  await later;
+  assert.equal(sent,1);
+});

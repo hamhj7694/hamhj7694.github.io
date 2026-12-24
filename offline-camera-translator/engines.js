@@ -1,3 +1,4 @@
+import { canvasToBlob } from './vision.js';
 import { isValue } from './correction.js';
 import { assets, urlsFor, verified } from './assets.js';
 // Models are public, fixed assets. Only GETs for those assets leave the device.
@@ -422,11 +423,19 @@ export class LocalEngine {
   }
 
   async recognize(canvas, psm, signal, retry = true) {
+    // Tesseract encodes a canvas asynchronously, then posts to its worker.
+    // A mode change halfway through used to terminate that worker before
+    // toBlob completed. Keep encoding on our side of the cancellation check.
+    signal.throwIfAborted();
+    const input = typeof canvas?.toBlob === 'function'
+      ? await bounded(canvasToBlob(canvas).then(blob => blob.arrayBuffer()), 10000, '인식 이미지 준비', signal)
+      : canvas;
+    signal.throwIfAborted();
     const worker = this.ocr;
     try {
       const result = await bounded(
         worker.recognize(
-          canvas,
+          input,
           {
             tessedit_pageseg_mode: String(psm),
             user_defined_dpi: '300'
@@ -449,7 +458,7 @@ export class LocalEngine {
       // timeout, OOM or dead worker must not leave the camera loop stuck.
       this.log('글자 인식 다시 시작 · ' + errorText(e));
       await this.prepareOcr({ signal, report() {}, install: false }, false);
-      return this.recognize(canvas, psm, signal, false);
+      return this.recognize(input, psm, signal, false);
     }
   }
 
