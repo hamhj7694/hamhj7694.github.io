@@ -1,3 +1,4 @@
+import { signTranslation } from '../engines.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, readFile } from 'node:fs/promises';
@@ -240,4 +241,15 @@ test('the center of an angled word can be below another despite intersecting box
   assert.equal(combineSigns(lines)[0].source, 'AFTER OFFICE HOURS');
   lines[1].bbox = lines[0].bbox;
   assert.equal(combineSigns(lines)[0].source, 'AFTER');
+});
+
+test('standalone sign conditions translate locally and longer qualifications stay intact', () => {
+  assert.equal(signTranslation('en-ko', 'DURING SNOW REMOVAL'), '제설 작업 중');
+  assert.equal(signTranslation('en-ko', 'No TNC Parking or Waiting'), 'TNC 주차 및 대기 금지');
+  assert.equal(signTranslation('en-ko', 'NO BUS STOPPING'), 'BUS 정차 금지');
+  assert.equal(signTranslation('en-ko', 'NO PARKING OR WAITING'), '주차 및 대기 금지');
+  assert.equal(signTranslation('en-ko', 'DURING SNOW REMOVAL ONLY AFTER 6 PM'), undefined);
+  assert.equal(signTranslation('en-ko', 'No TNC Parking except Sunday'), undefined);
+  assert.equal(signTranslation('en-ko', 'NO FREE PARKING'), undefined);
+  assert.equal(signTranslation('ko-en', '제설 작업 중'), 'DURING SNOW REMOVAL');
 });

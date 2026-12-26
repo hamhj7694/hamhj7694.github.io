@@ -346,6 +346,11 @@ const signs = [
   ['NO PARKING', '주차 금지'],
   ['NO STOPPING', '정차 금지'],
   ['TOW-AWAY ZONE', '견인 구역'],
+  ['DURING SNOW REMOVAL', '제설 작업 중'],
+  ['DURING STREET CLEANING', '도로 청소 중'],
+  ['WHEN FLASHING', '점멸 시'],
+  ['NO WAITING', '대기 금지'],
+  ['NO PARKING OR WAITING', '주차 및 대기 금지'],
   ['BETWEEN SIGNS', '표지판 사이'],
   ['EITHER SIDE', '양쪽 모두'],
   ['NO LEFT TURN', '좌회전 금지'],
@@ -357,6 +362,19 @@ const signTable = {
   'en-ko': new Map(signs),
   'ko-en': new Map(signs.map(([en, ko]) => [ko, en]))
 };
+
+export function signTranslation(direction, text) {
+  if (direction !== 'en-ko') return signTable[direction]?.get(text);
+  // Preserve an explicit uppercase vehicle-class abbreviation verbatim.
+  // Never infer an omitted class, exception, time window, or direction.
+  const restricted = /^No (TNC|BUS|TAXI|TRUCK|RV|EV) (Parking|Stopping)( or Waiting)?$/i.exec(text);
+  if (restricted && /^[A-Z]+$/.test(restricted[1])) {
+    const action = restricted[2].toUpperCase() === 'PARKING' ? '주차' : '정차';
+    return restricted[1] + ' ' + action + (restricted[3] ? ' 및 대기' : '') + ' 금지';
+  }
+  const key = text === 'TOW AWAY ZONE' ? 'TOW-AWAY ZONE' : text;
+  return signTable[direction].get(key);
+}
 
 export class LocalEngine {
   constructor(direction, log) {
@@ -530,10 +548,7 @@ export class LocalEngine {
     const answers = new Map(
       lines.map((text) => [
         text,
-        isValue(text)
-          ? text
-          : (signTable[this.direction].get(text === 'TOW AWAY ZONE' ? 'TOW-AWAY ZONE' : text) ??
-            this.cache.get(text))
+        isValue(text) ? text : (signTranslation(this.direction, text) ?? this.cache.get(text))
       ])
     );
     const missing = [...answers.keys()].filter((text) => !answers.get(text));
