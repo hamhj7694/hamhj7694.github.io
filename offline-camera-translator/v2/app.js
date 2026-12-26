@@ -11,7 +11,7 @@ import { installExports, wrapText } from '../exports.js';
 
 import { areaPicker, captureStill, requestCamera } from './camera.js';
 
-const VERSION = 'v2-r1';
+const VERSION = 'v2-r2';
 const documents = new Map();
 let readingDoc = null,
   parallel = false,

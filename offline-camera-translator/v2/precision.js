@@ -66,12 +66,24 @@ export function chooseLines(first, next, force) {
   // Repeated bars and borders can add many punctuation characters or split
   // a word into several detections. Compare actual letters and digits.
   const length = (lines) => lines.reduce((n, l) => n + (l.source.match(/[\p{L}\p{N}]/gu)?.length || 0), 0);
+  // A tilted paragraph can be read as many left/right fragments. A lower
+  // box count then means reconstruction rather than omission. Require the
+  // new lines to account for the fragments and any reliable original lines.
+  const key = (line) => line.source.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const packed = next.map(key).join('');
+  const covered = (line) => key(line).length >= 3 && packed.includes(key(line));
+  const reconstructed =
+    next.length >= 2 &&
+    next.every((line) => line.confidence >= 85) &&
+    packed.length >= 0.85 * length(first) &&
+    length(first.filter(covered)) >= 0.5 * length(first) &&
+    first.every((line) => line.confidence < 90 || packed.includes(key(line)));
   const better =
     force ||
     !first.length ||
     (length(next) >= 0.75 * length(first) &&
       next.some((l) => l.confidence >= 80) &&
-      next.length >= Math.ceil(first.length / 2));
+      (next.length >= Math.ceil(first.length / 2) || reconstructed));
   const choice = better ? next : first;
   if (changed) for (const line of choice) line.review = '두 판독의 숫자·조건이 달라요. 사진과 대조해 주세요';
   return choice;

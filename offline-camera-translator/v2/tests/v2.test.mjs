@@ -128,3 +128,13 @@ test('offline shell covers entry points and leaves v13 and models alone', async 
   assert.doesNotMatch(await source('reader.js'), /fetch\(/);
   assert.match(await source('install.js'), /data !== 'install'/);
 });
+
+test('fewer complete lines can cover out-of-order fragments without hiding an unrelated strong line', () => {
+  const fragments = ['returns.', 'The desk', 'accepts', 'until', '5 PM.', 'Open', 'weekdays'].map((t) =>
+    row(t, 68)
+  );
+  const whole = [row('The desk accepts returns.', 97), row('Open weekdays until 5 PM.', 97)];
+  assert.equal(chooseLines(fragments, whole, false), whole);
+  fragments.push(row('No cash', 96));
+  assert.equal(chooseLines(fragments, whole, false), fragments);
+});

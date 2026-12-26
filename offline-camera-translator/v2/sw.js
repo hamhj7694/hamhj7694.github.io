@@ -1,4 +1,4 @@
-const CACHE = 'oct-camera-v2-r1';
+const CACHE = 'oct-camera-v2-r2';
 const APP_SHELL = [
   "./",
   "./index.html",
