@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ko" translate="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="description" content="영어와 한국어를 기기 안에서 OCR하고 번역하는 오프라인 카메라 번역 웹앱">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-M7aKtZbs13+efRmerYTLatzDByp9IAOyyvRG8LVJPyE='; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' blob: data:; style-src 'self'; manifest-src 'self'">
+  <meta name="referrer" content="no-referrer">
+  <title>카메라 번역 V2</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="../icons/icon.svg">
+  <link rel="modulepreload" href="./engines.js">
+  <link rel="modulepreload" href="./vision.js">
+  <link rel="modulepreload" href="../document.js">
+  <link rel="modulepreload" href="../exports.js">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="app">
+    <section class="camera-stage" aria-label="실시간 카메라 번역">
+      <div id="cameraFrame" class="camera-frame">
+        <video id="cameraVideo" playsinline muted></video>
+        <img id="previewImage" alt="선택한 사진 미리보기" hidden>
+        <div id="sourceMasks" aria-hidden="true"></div>
+        <div id="overlayLayer" class="overlay-layer" aria-label="번역 오버레이"></div>
+        <div id="cameraPlaceholder" class="camera-placeholder">
+          <div class="viewfinder" aria-hidden="true"><span>A</span><span>가</span></div>
+          <strong id="waitTitle">카메라 대기 중</strong>
+          <span id="waitDetail">번역 기능을 불러오고 있어요.</span>
+          <progress id="waitProgress" max="1" aria-label="준비 진행률"></progress>
+          <small id="waitNote">사진과 글자는 이 기기에서만 처리해요.</small>
+          <button type="button" id="sourceOnly" class="chip-button" hidden>원문만 먼저 읽기</button>
+          <button id="placeholderCameraButton" class="primary-button" type="button" hidden>다시 시도</button>
+          <a id="bootRetry" href="./">앱을 다시 불러오기</a>
+          <button id="cancelButton" class="chip-button" type="button">취소</button>
+        </div>
+
+        <div class="stage-top">
+          <button id="directionButton" class="direction-button" type="button" aria-label="번역 방향 바꾸기">
+            <span id="sourceLabel">영어</span><span class="swap" aria-hidden="true">⇄</span><span id="targetLabel">한국어</span>
+          </button>
+          <div class="stage-top-actions">
+            <button id="prepareButton" class="chip-button" type="button" aria-label="오프라인 준비">오프라인</button>
+            <button id="diagnosisButton" class="chip-button" type="button">진단</button>
+            <button id="historyButton" class="chip-button" type="button">기록</button>
+          </div>
+        </div>
+
+        <div id="liveStatus" class="live-status" role="status" aria-live="polite">카메라 대기 중</div>
+
+        <button id="skipPrecision" type="button" class="chip-button" hidden>기본 결과 보기</button>
+        <button id="overlayToggle" class="chip-button" type="button" aria-pressed="true" hidden>원본 보기</button>
+
+        <button id="zoomButton" class="chip-button" type="button" hidden aria-label="화면 중앙 확대">1×</button>
+        <div id="areaTools" hidden>
+          <button id="selectArea" class="chip-button" type="button">영역 번역</button>
+          <button id="precisionButton" type="button" class="chip-button">정밀 인식</button>
+          <button id="resetArea" class="chip-button" type="button" hidden>전체 사진</button>
+        </div>
+        <dialog id="cropDialog" aria-labelledby="cropTitle">
+          <strong id="cropTitle">다시 읽을 부분을 드래그하세요</strong>
+          <div id="cropBounds"><img id="cropImage" alt="선택 영역을 지정할 사진"><span id="cropBox"></span></div>
+          <div><button id="closeCrop" type="button" class="chip-button">취소</button>
+          <button id="applyCrop" type="button" class="primary-button">선택 영역 번역</button></div>
+        </dialog>
+        <div class="stage-bottom">
+          <button id="livePreview" hidden type="button" aria-label="실시간 번역 미리보기 열기">
+            <span id="liveSnippet"></span><b aria-hidden="true">›</b>
+          </button>
+          <div class="mode-picker" role="group" aria-label="번역 방식">
+            <button id="liveMode" type="button" aria-pressed="true">실시간 누적</button>
+            <button id="photoMode" type="button" aria-pressed="false">촬영 후 번역</button>
+          </div>
+          <div class="shutter-row">
+            <label class="round-action" for="photoInput" aria-label="사진 선택">
+              <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="1.5"/><path d="M4 18l5-5 3 2 4-5 5 6"/>
+              </svg>
+              <small>사진</small>
+            </label>
+            <input id="photoInput" type="file" accept="image/*" hidden>
+            <button id="captureButton" class="capture-button" type="button" aria-label="촬영해서 이미지 다운로드" disabled>
+              <span id="shutterLabel">PNG 저장</span>
+            </button>
+            <button id="textButton" class="text-view-button" type="button" hidden>번역본 보기</button>
+          </div>
+          <div class="stage-subactions">
+            <button id="savePhoto" hidden type="button">PNG 저장</button>
+            <button id="cameraButton" type="button">카메라 켜기</button>
+            <label for="cameraInput">기본 카메라</label>
+            <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+            <button id="toolsButton" type="button">텍스트 · AI</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <dialog id="diagnosisCard" aria-labelledby="diagnosisTitle">
+      <div class="result-head">
+        <h2 id="diagnosisTitle">카메라 진단</h2>
+        <button id="closeDiagnosisButton" class="icon-button" type="button">닫기</button>
+      </div>
+      <p class="panel-note">최근 인식한 원문이 표시돼요. 화면을 공유할 때는 개인정보를 가려 주세요.</p>
+      <pre id="diagnosisText"></pre>
+    </dialog>
+
+    <section id="toolsCard" class="panel" hidden>
+      <div class="result-head">
+        <h2>텍스트 직접 입력</h2>
+        <button id="closeToolsButton" class="icon-button" type="button">닫기</button>
+      </div>
+      <textarea spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off" id="textInput" rows="4" placeholder="번역할 영어 또는 한국어 문장을 입력하세요"></textarea>
+      <button id="textTranslateButton" class="primary-button wide" type="button">텍스트 번역</button>
+      <section class="pack-settings">
+        <strong>사진 정밀 인식</strong>
+        <p>작은 글씨나 복잡한 배경을 한 번 더 읽어요. 설치한 뒤엔 기기에서만 실행해요.</p>
+        <button id="packButton" class="secondary-button wide" type="button">정밀 인식 설치 · 56.3MB</button>
+        <small id="packStatus" role="status"></small>
+      </section>
+      <button id="freeChat" class="secondary-button wide" type="button">기기 내 AI와 자유 대화</button>
+      <a id="labLink" class="lab-link" href="../vlm.html">사진 직접 번역 실험 · 로컬 VLM 748MB</a>
+      <p class="panel-note">현재 방향의 OCR·번역 모델을 미리 받아두면 오프라인으로 사용할 수 있어요. 번역 모델은 방향당 약 52~54MB입니다.</p>
+    </section>
+
+    <p id="progressText" class="progress" role="status" aria-live="polite"></p>
+    <div class="progress-track" aria-hidden="true"><div id="progressBar"></div></div>
+
+    <section id="resultCard" class="result-sheet" hidden aria-labelledby="resultTitle">
+      <header class="reader-bar">
+        <div class="reader-header">
+          <h2 id="resultTitle">번역본</h2>
+          <button id="newDocument" type="button" hidden>새 문서</button>
+          <button id="closeResultButton" type="button">닫기</button>
+        </div>
+        <div class="reader-options">
+          <button id="copyRaw" type="button" hidden>원문 복사</button>
+          <button id="showSources" type="button" aria-pressed="false">원문 함께 보기</button>
+          <div class="text-size" role="group" aria-label="글자 크기">
+            <button id="smallerText" type="button" aria-label="글자 작게">가−</button>
+            <button id="largerText" type="button" aria-label="글자 크게">가+</button>
+          </div>
+          <button id="exportButton" type="button">복사 · 저장</button>
+        </div>
+      </header>
+      <button id="nextReview" type="button" hidden></button>
+      <div id="readerBody" tabindex="0" aria-label="번역 본문">
+        <p class="reading-meta" id="readingMeta"></p>
+        <div id="pairsResult" class="pairs"></div>
+        <p id="engineLabel" class="engine-label"></p>
+        <details class="original-details">
+          <summary>원문 수정해서 다시 번역</summary>
+          <textarea spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off" id="originalEditor" rows="6" aria-label="OCR 원문 수정"></textarea>
+          <button id="retranslateButton" class="secondary-button wide" type="button">수정한 원문 다시 번역</button>
+        </details>
+      </div>
+      <div class="reader-foot">
+        <button type="button" id="recover" class="primary-button wide" hidden>읽은 원문 번역하기</button>
+        <button id="askDocument" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+            <path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-6 4v-4a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3Z"/><path d="M8 9h8m-8 4h5"/>
+          </svg>
+          번역본에 질문하기
+          <small>기기 내 AI</small>
+        </button>
+      </div>
+    </section>
+
+    <dialog id="aiDialog" aria-labelledby="aiTitle">
+      <header class="ai-head">
+        <div>
+          <h2 id="aiTitle">기기 내 AI</h2>
+          <p>대화는 닫으면 사라져요</p>
+        </div>
+        <button id="aiClose" class="icon-button" type="button" autofocus>닫기</button>
+      </header>
+      <div id="aiTabs" role="group" aria-label="대화 방식">
+        <button id="aiDoc" type="button" aria-pressed="true">이 문서</button>
+        <button id="aiFree" type="button" aria-pressed="false">자유 대화</button>
+      </div>
+      <div id="aiScroll" tabindex="0" aria-label="대화 내용">
+        <section id="aiIntro">
+          <h3 id="aiWelcome"></h3>
+          <p id="aiHint"></p>
+        </section>
+        <div id="aiTurns" role="log" aria-label="질문과 답변"></div>
+      </div>
+      <div id="aiControls">
+        <div id="aiModel">
+          <span id="aiState" role="status">설치 여부 확인 중…</span>
+          <button id="aiInstall" type="button" hidden></button>
+          <button id="aiRemove" type="button" hidden>모델 삭제</button>
+          <progress id="aiProgress" max="1" value="0" hidden aria-label="AI 설치 진행률"></progress>
+        </div>
+        <p id="aiNotice" role="status" hidden></p>
+        <div id="aiActions" aria-label="빠른 질문">
+          <button type="button" data-task="summary">핵심 요약</button>
+          <button type="button" data-task="explain">쉽게 설명</button>
+          <button type="button" data-task="facts">날짜·조건</button>
+          <button type="button" data-task="quiz">문제 풀이</button>
+        </div>
+        <div id="aiComposer">
+          <textarea id="aiPrompt" rows="1" maxlength="600" aria-label="질문" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+          <button id="aiSend" type="button" aria-label="질문 보내기">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+          </button>
+          <button id="aiStop" type="button" hidden>중지</button>
+        </div>
+        <p class="ai-caption">AI도 틀릴 수 있어요. 중요한 내용은 원문을 확인하세요.</p>
+      </div>
+    </dialog>
+    <dialog id="newDocDialog" class="export-dialog" aria-labelledby="newDocTitle">
+      <div class="result-head">
+        <h2 id="newDocTitle">새 문서를 시작할까요?</h2>
+        <button id="cancelNew" class="icon-button" type="button">취소</button>
+      </div>
+      <p class="panel-note">저장하지 않은 내용은 사라져요. 이미 저장한 기록은 그대로 남아요.</p>
+      <div class="export-grid">
+        <button id="discardNew" type="button">저장 없이 시작</button>
+        <button id="saveNew" class="primary-button" type="button">저장하고 시작</button>
+      </div>
+    </dialog>
+    <dialog id="exportCard" class="export-dialog" aria-labelledby="exportTitle">
+      <div class="result-head">
+        <h2 id="exportTitle">복사 · 저장</h2>
+        <button id="closeExport" class="icon-button" type="button">닫기</button>
+      </div>
+      <div class="export-grid">
+        <button id="copyTranslationButton" type="button">번역 전체 복사</button>
+        <button id="copyOriginalButton" type="button">원문 전체 복사</button>
+        <button id="downloadTxtButton" type="button">TXT 저장</button>
+        <button id="saveHistoryButton" type="button">기록에 저장</button>
+        <button id="downloadPngButton" type="button">번역 PNG 저장</button>
+        <button id="downloadOriginalPngButton" type="button">원문+번역 PNG</button>
+      </div>
+      <div id="pageOptions" hidden>
+        <label for="pngPage">긴 문서 이미지 나눠 저장</label>
+        <select id="pngPage" aria-label="PNG 페이지"></select>
+        <button id="savePage" class="primary-button wide" type="button">선택한 페이지 저장</button>
+      </div>
+      <p class="privacy-note">기록에 저장을 누르면 원문과 번역문이 이 브라우저에 남아요. 사진은 기록에 저장하지 않아요.</p>
+      <p id="exportFeedback" role="status"></p>
+    </dialog>
+
+    <section id="historyCard" class="panel" hidden>
+      <div class="result-head">
+        <h2>로컬 기록</h2>
+        <button id="closeHistoryButton" class="icon-button" type="button">닫기</button>
+      </div>
+      <p class="privacy-note">이 브라우저에 저장된 기록이에요. 새 번역은 직접 저장할 때만 남아요.</p>
+      <div id="historyList" class="history-list"></div>
+      <button id="deleteHistoryButton" class="secondary-button wide" type="button" hidden>기록 전체 삭제</button>
+      <button id="exportHistoryButton" class="secondary-button wide" type="button">기록 JSON 내보내기</button>
+    </section>
+
+    <footer>
+      V2 · Tesseract.js / PaddleOCR.js · 번역: Chrome Translator 또는 Bergamot/Mozilla 모델<br>
+      앱과 모델을 설치하거나 업데이트할 때 인터넷을 사용해요. 사진과 글자는 기기에서 처리해요.
+    </footer>
+  </main>
+  <script type="module">import('./startup.js').catch(() => import('./startup.js?retry=1')).catch(() => {
+    document.getElementById('waitDetail').textContent = '시작 파일을 받지 못했어요. 연결을 확인하고 다시 열어 주세요.';
+    document.getElementById('waitProgress').hidden = true;
+    document.getElementById('cancelButton').hidden = true;
+    document.getElementById('bootRetry').classList.add('visible');
+  });</script>
+</body>
+</html>
