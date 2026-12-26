@@ -30,7 +30,7 @@ import { installExports, wrapText } from '../exports.js';
 
 import { areaPicker, captureStill, requestCamera } from './camera.js';
 
-const VERSION = 'v2-r6';
+const VERSION = 'v2-r6.1';
 const documents = new Map();
 const liveDetail = document.getElementById('liveDetail');
 try {

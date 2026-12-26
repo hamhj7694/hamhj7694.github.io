@@ -238,6 +238,17 @@ export function groupTitles(rows) {
   return out;
 }
 
+// A section number or an alphanumeric ID can belong to the heading
+// itself. Only suppress literal repeats, never align by the numeric part.
+// Leave prices, dates, standalone numbers and instructions to the document.
+function indexedHeading(s) {
+  if (s.length > 100 || /[.!?]$/.test(s) || /[$₩€£¥%]/.test(s)) return false;
+  const m = /^(?:[A-Z]{1,8}-?\d+[a-zA-Z]*|\d+(?:\.\d+){2,})(?:\s+(.+))?$/.exec(s);
+  if (!m) return false;
+  if (!m[1]) return /^[A-Z]{2,}-\d+$/.test(s);
+  return /[a-z]{3}/i.test(m[1]) && !protectedParts(m[1]) && !/^\d+\.\d+\.\d{4}\b/.test(s);
+}
+
 // Deduplicate isolated labels in a moving view. Keep amounts, polarity,
 // qualifying words and connected body text for full sequence alignment.
 export function newLabels(rows, sections) {
@@ -251,13 +262,24 @@ export function newLabels(rows, sections) {
   // Shared label text may be an anchor for different prices or rules.
   // In a view with protected qualifiers keep those anchors for ScanDocument.
   const qualified = rows.some(
-    (l) => protectedParts(l.source) && /^(?:[$€£₩+\d]|no\b|not\b|only\b|except\b)/i.test(l.source)
+    ({ source }) =>
+      protectedParts(source) &&
+      /^(?:[$€£₩+\d]|no\b|not\b|only\b|except\b)/i.test(source) &&
+      !indexedHeading(source)
   );
   const label = (s) =>
     s.length >= 4 && !protectedParts(s) && !/[.!?]$/.test(s) && (s.split(' ').length <= 8 || /[:@]/.test(s));
   const known = new Set();
-  for (const section of sections) for (const { source } of section) if (label(source)) known.add(key(source));
-  return rows.filter(({ source, stitched }) => {
+  const indexed = new Set();
+  for (const section of sections) {
+    for (const { source } of section) {
+      if (label(source)) known.add(key(source));
+      else if (indexedHeading(source)) indexed.add(source);
+    }
+  }
+  return rows.filter(({ source, stitched }, i) => {
+    const following = rows[i + 1]?.source;
+    if (indexed.has(source) && !qualified && !(following && protectedParts(following))) return false;
     if (label(source) && known.has(key(source)) && (!qualified || /[:@]/.test(source))) return false;
     if (stitched) return !sections.some((block) => block.some((l) => key(l.source) === key(source)));
     return true;

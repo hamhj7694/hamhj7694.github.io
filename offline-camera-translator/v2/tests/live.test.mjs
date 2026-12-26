@@ -216,3 +216,20 @@ test('moving poster revisits keep a long label once, while price headings remain
     ['Tickets', '$25']
   );
 });
+
+test('panning over the same indexed title twice keeps one copy and leaves new conditions alone', () => {
+  const headers = ['A7 lab - Institute for Science', 'XYZ-8', '2.4.1 Signal Quality'];
+  for (const s of headers) {
+    const sections = [[row(s)]];
+    const fresh = row('New exhibit');
+    assert.deepEqual(newLabels([row(s), fresh], sections), [fresh]);
+    for (const next of ['USD 18', 'No refunds', 'Only on Tuesday', '$40']) {
+      const rows = [row(s), row(next)];
+      assert.deepEqual(newLabels(rows, sections), rows);
+    }
+  }
+  for (const s of ['B2', 'Gate 3', 'P3 no parking', '1.2.2026 Admission', '2.3.4 Open after 9', '88']) {
+    assert.deepEqual(newLabels([row(s)], [[row(s)]]), [row(s)]);
+  }
+  assert.deepEqual(newLabels([row('XYZ-9')], [[row('XYZ-8')]]), [row('XYZ-9')]);
+});
