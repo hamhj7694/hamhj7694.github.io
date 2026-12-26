@@ -156,13 +156,13 @@ const ScheduleParser = {
       || ['interview', 'family', 'blind', 'date'].includes(occasion);
   },
   /* 하루 자연어 → 구조화 결과 */
-  parseDay(text, dateIso) {
+  parseDay(text, dateIso, specific = '') {
     const t = String(text || '').trim();
     const result = { occasion: null, important: false, person: '', place: '', activities: [], course: [], placeQuery: '', tags: [] };
     if (!t) return result;
-    for (const [occ, words] of OCCASION_KEYWORDS) {
-      if (words.some((w) => t.includes(w))) { result.occasion = occ; break; }
-    }
+    // 요일별 예외가 있으면 반복 일정에 앞서 종류를 결정한다. 원문과 활동은 모두 남긴다.
+    const occasionOf = s => OCCASION_KEYWORDS.find(([, words]) => words.some(w => s.includes(w)))?.[0];
+    result.occasion = (specific && occasionOf(specific)) || occasionOf(t) || null;
     for (const [act, words] of ACTIVITY_KEYWORDS) {
       if (words.some((w) => t.includes(w))) result.activities.push(act);
     }
@@ -186,6 +186,10 @@ const ScheduleParser = {
   /* 한 주 통째 입력 → 날짜별 구간 텍스트 배분
      예: "월~금 출근, 수요일 회식, 금요일 데이트, 주말은 집에서 쉬어" */
   parseWeek(text, dates) {
+    const entries = this.weekEntries(text, dates);
+    return Object.fromEntries(Object.entries(entries).map(([date, entry]) => [date, entry.text]));
+  },
+  weekEntries(text, dates) {
     const t = String(text || '').trim();
     const out = {};
     if (!t || !dates || !dates.length) return out;
@@ -240,7 +244,11 @@ const ScheduleParser = {
       }
       if (!targets.length) continue;
       const clean = rest.replace(/^(에는|은|는|에)\s*/, '').trim() || seg;
-      targets.forEach((d) => { out[d] = out[d] ? out[d] + ' ' + clean : clean; });
+      for (const date of targets) {
+        const entry = out[date] ||= { text: '', specific: '' };
+        entry.text = [entry.text, clean].filter(Boolean).join(' ');
+        if (targets.length === 1) entry.specific = [entry.specific, clean].filter(Boolean).join(' ');
+      }
     }
     return out;
   }

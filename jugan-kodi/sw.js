@@ -1,5 +1,5 @@
 /* 주간 코디 서비스 워커 — 앱 셸 캐시로 오프라인에서도 마지막 상태 표시 */
-const CACHE = 'jugan-kodi-v9';
+const CACHE = 'jugan-kodi-v10';
 const SHELL = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const SHELL = [
   './js/data.js',
   './js/parser.js',
   './js/place.js',
+  './js/garments.js',
   './js/app.js',
   './manifest.webmanifest',
   './icons/icon.svg'

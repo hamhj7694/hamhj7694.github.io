@@ -156,6 +156,104 @@ class Mobile(unittest.TestCase):
         self.tap('confirm-day')
         self.assertEqual(len(self.data()['lookbook']), 1)
 
+    def test_week_overview_and_schedule_exceptions(self):
+        text = '월~금 출근, 수요일 친구 모임, 목요일 휴식, 금요일 면접, 주말은 집에서 쉬어'
+        self.loc('#onboard-text').fill(text)
+        self.assertEqual(self.loc(f'[data-onboard-day="{TODAY}"]').input_value(), 'friends')
+        self.assertEqual(self.loc('[data-onboard-day="2026-12-24"]').input_value(), 'rest')
+        self.capture('schedule-preview')
+        self.start(text=text)
+        self.assertEqual(self.data()['days'][TODAY]['text'], '출근 친구 모임')
+        self.assertEqual(self.data()['days'][TODAY]['occasion'], 'friends')
+        self.assertFalse(self.data()['plan']['2026-12-24']['itemIds'])
+        self.tap('confirm-day')
+        self.assertIn('다른 날 코디 유지', self.loc('.confirmed').inner_text())
+        self.tap('week-sheet')
+        self.assertEqual(self.loc('.plan-row').count(), 7)
+        self.assertEqual(self.loc('.plan-row .changed').count(), 0)
+        self.assertEqual(self.loc('.plan-row .check').count(), 1)
+        self.assertEqual(self.loc('.plan-row .laundry-mark').count(), 2)
+        self.assertEqual(self.loc('.plan-row .pin').count(), 1)
+        self.tap('open-day', f'[data-date="{FRIDAY}"]')
+        self.assertEqual(self.loc('.day-cell.sel').get_attribute('data-date'), FRIDAY)
+        self.tap('cal-mode', '[data-mode=month]')
+        self.assertEqual(self.loc('.cal-cell').count(), 35)
+        self.tap('week-sheet')
+        self.tap('edit-week')
+        self.assertTrue(self.ev("document.activeElement.id === 'week-text'"))
+        self.loc('#week-text').fill('목요일 친구 모임, 평일 출근, 수요일 휴식')
+        self.loc('#week-text-form button').tap()
+        self.assertEqual(self.data()['days']['2026-12-24']['occasion'], 'friends')
+        self.assertEqual(self.data()['days'][TODAY]['occasion'], 'friends')
+        self.tap('see-outfit')
+        self.tap('week-sheet')
+        self.tap('open-day', '[data-date="2026-12-24"]')
+        self.assertEqual(self.loc('.day-cell.sel').get_attribute('data-date'), '2026-12-24')
+        self.assertEqual(self.ev("scrollY"), 0)
+        self.page.set_viewport_size({'width': 320, 'height': 640})
+        self.tap('week-sheet')
+        self.fits()
+        self.assertTrue(self.ev("$('.sheet').scrollHeight <= $('.sheet').clientHeight"))
+        self.page.keyboard.press('Escape')
+        self.assertFalse(self.loc('.sheet').count())
+
+    def test_changed_outfits(self):
+        # A normal Monday without special holiday reservations
+        self.page.clock.set_fixed_time(datetime.datetime.fromisoformat('2026-12-07T08:00:00+09:00'))
+        self.page.reload()
+        self.start(indices=range(19), text='월~금 출근')
+        before = self.data()['plan']
+        self.tap('confirm-day')
+        after = self.data()['plan']
+        changed = sorted(d for d in after if set(after[d]['itemIds']) != set(before[d]['itemIds']))
+        self.assertTrue(changed)
+        self.assertIn(f'코디 {len(changed)}건 변경', self.loc('.confirmed').inner_text())
+        self.tap('week-sheet', '.confirmed')
+        self.assertEqual(self.loc('.plan-row:has(.changed)').evaluate_all('bs=>bs.map(b=>b.dataset.date)'), changed)
+        self.page.wait_for_timeout(260)
+        self.capture('week-overview')
+        self.tap('open-day', '[data-date="2026-12-07"]')
+        self.tap('undo-confirm')
+        self.tap('week-sheet')
+        self.assertFalse(self.loc('.replan-note').count())
+
+    def test_closet_search_and_pictures(self):
+        self.start(indices=range(19))
+        self.assertEqual(self.loc('.look-items .garment').count(), 4)
+        self.tab('closet')
+        self.assertEqual(self.loc('#closet-results .garment').count(), 19)
+        self.assertLess(self.loc('.card .thumb').first.bounding_box()['y'], 250)
+        self.capture('wardrobe')
+        self.loc('#closet-cat').select_option('shoes')
+        self.assertEqual(self.loc('.card').count(), 4)
+        self.ev("window.searchElement = $('#closet-search')")
+        self.loc('#closet-search').fill('검은')
+        self.assertTrue(self.ev("window.searchElement === document.activeElement"))
+        self.assertEqual(self.loc('.card').count(), 2)
+        self.loc('#closet-filter').select_option('laundry')
+        self.assertEqual(self.loc('.card').count(), 0)
+        self.tap('closet-reset')
+        self.assertEqual(self.loc('.card').count(), 19)
+        self.assertEqual(self.loc('#closet-search').input_value(), '')
+        self.tap('item-sheet')
+        self.assertEqual(self.loc('.item-preview .garment').count(), 1)
+        self.tap('edit-item')
+        self.loc('#edit-item-form [name=colorName]').fill('버건디')
+        self.loc('#edit-item-form [type=submit]').tap()
+        self.assertEqual(self.loc('.card .garment path').first.get_attribute('fill'), '#6b2332')
+        self.tab('shop')
+        self.loc('#shop-cat').select_option('shoes')
+        self.loc('#shop-sort').select_option('low')
+        cards = self.loc('.catalog-filters + .grid .card')
+        self.assertTrue(all('신발' in t and '데모 상품' in t for t in cards.all_inner_texts()))
+        prices = [int(p.split('원')[0].replace(',', '')) for p in cards.locator('.price').all_inner_texts()]
+        self.assertGreater(len(prices), 1)
+        self.assertEqual(prices, sorted(prices))
+        self.tab('my')
+        self.assertEqual(self.loc('.laundry-days button[aria-pressed=true]').all_inner_texts(), ['화', '토'])
+        self.tap('laundry-day', '[data-d="1"]')
+        self.assertIn(1, self.data()['settings']['laundryDays'])
+
     def test_tags_and_month(self):
         self.start()
         self.tap('edit-schedule')
@@ -241,6 +339,7 @@ class Mobile(unittest.TestCase):
         self.loc('#photo-save').tap()
         self.assertEqual(len(self.data()['items']), 3)
         self.assertTrue(all(i['image'].startswith('data:image/jpeg') for i in self.data()['items']))
+        self.assertEqual(self.loc('#closet-results .thumb img').count(), 3)
         self.loc('#closet-search').fill('일치하지 않음')
         self.tab('register')
         self.assertTrue(self.loc('[data-idx="2"]').is_disabled())
@@ -268,6 +367,11 @@ class Mobile(unittest.TestCase):
         self.tap('buy')
         self.tap('buy-confirm')
         self.assertIn('데모 상품', self.loc('.card').first.inner_text())
+        self.tab('calendar')
+        self.tap('week-sheet')
+        for row in self.loc('.plan-row:has([aria-label*="데모 상품"])').all():
+            self.assertIn('데모 상품 포함', row.inner_text())
+        self.loc('.sheet-close').tap()
         self.tab('my')
         self.tap('model', '[data-v=face]')
         self.tap('pick-model-photo')
@@ -293,6 +397,15 @@ class Mobile(unittest.TestCase):
         self.assertEqual(len(self.data()['lookbook']), 2)
         self.tap('undo-confirm')
         self.assertEqual(self.data()['lookbook'], legacy['lookbook'])
+        self.ev("""() => {
+            const first = itemById(state.plan[ui.selDate].itemIds[0])
+            first.name = '길게 입력한 옷 이름 '.repeat(6)
+            first.demo = true
+            render()
+        }""")
+        self.tap('week-sheet')
+        self.assertIn('데모 상품 포함', self.loc('.plan-row[aria-pressed=true]').inner_text())
+        self.loc('.sheet-close').tap()
         self.assertEqual(self.loc('nav button').evaluate_all('bs=>bs.map(b=>b.dataset.tab)'),
                          ['calendar', 'closet', 'register', 'shop', 'my'])
         for w, h in [(320, 640), (360, 740), (390, 844), (430, 932), (1280, 900)]:
@@ -349,6 +462,22 @@ class Mobile(unittest.TestCase):
         self.assertFalse(self.data()['days'][TODAY]['parsed']['placeQuery'])
         self.assertEqual(self.loc('#day-text-form textarea').input_value(), '입력 중인 일정')
 
+    def test_confirmation_storage_failure(self):
+        self.start()
+        for action in ('confirm-day', 'undo-confirm'):
+            before = self.data()
+            self.ev("""() => {
+                window.write = Storage.prototype.setItem
+                Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError') }
+            }""")
+            self.tap(action)
+            self.assertIn('저장 실패', self.loc('.toast').inner_text())
+            self.assertEqual(self.ev("JSON.parse(JSON.stringify(state))"), before)
+            self.assertEqual(self.data(), before)
+            self.ev("() => { Storage.prototype.setItem = window.write }")
+            self.tap(action)
+        self.assertEqual(self.data()['lookbook'], [])
+
     def test_registration_storage_failure(self):
         self.tap('onboard-next')
         self.tap('onboard-register')
@@ -376,6 +505,9 @@ class Mobile(unittest.TestCase):
         self.page.reload(wait_until='domcontentloaded')
         self.assertTrue(self.loc('.confirmed').is_visible())
         self.assertTrue(self.data()['plan'][TODAY]['confirmed'])
+        self.tap('week-sheet')
+        self.assertEqual(self.loc('.plan-row').count(), 7)
+        self.assertGreater(self.loc('.plan-row .garment').count(), 0)
 
 
 if __name__ == '__main__':
