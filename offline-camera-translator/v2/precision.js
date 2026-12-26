@@ -2,8 +2,9 @@ import { bounded } from './engines.js';
 import { protectedParts, isValue } from '../correction.js';
 import { pageView } from '../page.js';
 import { installed } from './pack.js';
+import { fragmented } from './vision.js';
 
-export async function predict(canvas, lang, signal) {
+export async function predict(canvas, lang, signal, dense = false) {
   const iframe = document.createElement('iframe');
   iframe.hidden = true;
   const bitmap = await createImageBitmap(canvas);
@@ -17,7 +18,8 @@ export async function predict(canvas, lang, signal) {
         else if (Array.isArray(data.items)) resolve(data.items);
       };
       window.addEventListener('message', receive);
-      iframe.onload = () => iframe.contentWindow.postMessage({ bitmap, lang }, location.origin, [bitmap]);
+      iframe.onload = () =>
+        iframe.contentWindow.postMessage({ bitmap, lang, dense }, location.origin, [bitmap]);
       iframe.onerror = () => reject(Error('정밀 인식 화면 오류'));
       iframe.src = new URL('./reader.html', import.meta.url);
       document.body.append(iframe);
@@ -52,7 +54,9 @@ export function asLines(items, { width, height }) {
         review: score < 0.8 ? '원본과 대조해 주세요' : ''
       });
   }
-  return lines.sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
+  // On tilted signs a long lower word can start above a shorter word.
+  // Read the centers top-to-bottom before merging vertically stacked text.
+  return lines.sort((a, b) => a.bbox.y0 + a.bbox.y1 - b.bbox.y0 - b.bbox.y1 || a.bbox.x0 - b.bbox.x0);
 }
 
 export function chooseLines(first, next, force) {
@@ -78,7 +82,14 @@ export function chooseLines(first, next, force) {
     packed.length >= 0.85 * length(first) &&
     length(first.filter(covered)) >= 0.5 * length(first) &&
     first.every((line) => line.confidence < 90 || packed.includes(key(line)));
+  const strong = next.filter((l) => l.confidence >= 85 && /[a-z]{3}|[가-힣]{2}/i.test(l.source));
+  const recoveredScene =
+    fragmented(first) &&
+    strong.length >= 2 &&
+    length(strong) >= 8 &&
+    first.every((l) => l.confidence < 90 || key(l).length < 3 || covered(l));
   const better =
+    recoveredScene ||
     force ||
     !first.length ||
     (length(next) >= 0.75 * length(first) &&
@@ -89,25 +100,57 @@ export function chooseLines(first, next, force) {
   return choice;
 }
 
+// On curved pages, long lines near a binding may disappear entirely in
+// the detector. Retain strong first-pass lines in *empty* vertical bands.
+// Never interleave fragments at the same height as a reconstructed line.
+export function fillPageGaps(first, next) {
+  if (next.length < 15 || next.length >= 60 || !next.every((l) => l.bbox)) return next;
+  const rows = next.slice();
+  for (const line of first) {
+    if (rows.length >= 60) break;
+    const b = line.bbox;
+    if (!b || line.confidence < 85 || !/[a-z]{3,} [a-z]{2,}/i.test(line.source)) continue;
+    const mid = (b.y0 + b.y1) / 2;
+    if (next.some(({ bbox: r }) => mid >= r.y0 && mid <= r.y1)) continue;
+    rows.push({ ...line, review: line.review || '페이지 가장자리 · 원본과 대조해 주세요' });
+  }
+  return rows.sort((a, b) => a.bbox.y0 - b.bbox.y0);
+}
+
 export async function refinePhoto(input, first, lang, ctx, force) {
   const light = ctx.light;
   const difficult =
     !first.length ||
+    ctx.fastDetail ||
     ctx.suspect ||
     first.some((l) => l.confidence < 72) ||
     (light?.low < 85 && light.high > 165);
   if (!force && !difficult) return first;
-  if (!(await installed())) return first;
+  if (!(ctx.hasDetail ?? (await installed()))) return first;
   ctx.signal.throwIfAborted();
   ctx.report('사진의 글자 위치를 다시 찾는 중…');
-  const page = pageView(input);
+  // The detector sees whole words more readily at an intermediate size.
+  // Scale before deskew. Coordinates already use fractions of the image.
+  // Keep the explicit precision action available at native resolution.
+  const dense = lang === 'eng' && first.length === 60 && first.filter((l) => l.confidence >= 80).length >= 30;
+  const scale = (dense ? 1152 : 1440) / Math.max(input.width, input.height);
+  let image = input;
+  if (!force && scale < 1 && (first.length >= 5 || ctx.fastDetail)) {
+    image = document.createElement('canvas');
+    image.width = Math.round(input.width * scale);
+    image.height = Math.round(input.height * scale);
+    const brush = image.getContext('2d');
+    brush.imageSmoothingQuality = dense ? 'low' : 'high';
+    brush.drawImage(input, 0, 0, image.width, image.height);
+  }
+  const page = pageView(image);
   let items;
   const attempt = new AbortController();
   const abort = () => attempt.abort(ctx.signal.reason);
   ctx.signal.addEventListener('abort', abort, { once: true });
   if (first.length) ctx.skip?.(() => attempt.abort());
   try {
-    items = await predict(page.image, lang, attempt.signal);
+    items = await predict(page.image, lang, attempt.signal, dense);
   } catch (e) {
     ctx.signal.throwIfAborted();
     if (!attempt.signal.aborted) throw e;
@@ -120,8 +163,10 @@ export async function refinePhoto(input, first, lang, ctx, force) {
   ctx.signal.throwIfAborted();
   const next = asLines(items, page.image);
   if (next.length > 60) ctx.truncated = true;
-  const candidate = page.restore(next.slice(0, 60));
+  const detected = page.restore(next.slice(0, 60));
+  const candidate = dense && !force ? fillPageGaps(first, detected) : detected;
   const chosen = chooseLines(first, candidate, force);
+  if (chosen === candidate) ctx.truncated = next.length > 60;
   if (force && !next.length && first.length) ctx.noDetail = true;
   ctx.detail =
     '기본 ' +

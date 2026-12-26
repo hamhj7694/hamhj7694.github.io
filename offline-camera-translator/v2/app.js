@@ -3,7 +3,18 @@ import { setupPack } from './addon.js';
 import { installed } from './pack.js';
 import { refinePhoto } from './precision.js';
 import { LocalEngine, bounded, errorText } from './engines.js';
-import { canvasToBlob, imageToCanvas, visibleVideoCanvas, videoCrop, scanLive, scanPhoto } from './vision.js';
+import {
+  canvasToBlob,
+  imageToCanvas,
+  visibleVideoCanvas,
+  videoCrop,
+  scanLive,
+  scanPhoto,
+  movingLines,
+  sceneText,
+  combineSigns,
+  novelLabels
+} from './vision.js';
 
 import { isValue } from '../correction.js';
 import { ScanDocument, photoUnits } from '../document.js';
@@ -11,7 +22,7 @@ import { installExports, wrapText } from '../exports.js';
 
 import { areaPicker, captureStill, requestCamera } from './camera.js';
 
-const VERSION = 'v2-r2';
+const VERSION = 'v2-r3';
 const documents = new Map();
 let readingDoc = null,
   parallel = false,
@@ -675,6 +686,8 @@ function renderResult() {
   $('readingMeta').textContent = raw
     ? '기기에서 읽은 원문이에요. 번역 모델을 준비하면 바로 번역할 수 있어요.'
     : info + (sections > 1 ? ' · 점선은 별도 구간이에요.' : ' · 문장을 누르면 원문이 보여요.');
+  const conflict = currentPairs.some((p) => p.review?.includes('두 판독'));
+  if (conflict) $('readingMeta').textContent = info + ' · 두 판독의 숫자·조건이 달라요. 원본을 확인하세요.';
   const corrected = currentPairs.filter((p) => p.correction).length;
   const uncertain = currentPairs.filter((p) => p.review).length;
   $('nextReview').hidden = !corrected && !uncertain;
@@ -729,10 +742,11 @@ function renderResult() {
         tag.textContent = pair.correction;
         part.prepend(before, tag);
       }
-      if (type === 'source' && pair.review) {
+      const note = pair.review?.replace(/^두 판독의 숫자·조건이 달라요\. 사진과 대조해 주세요(?: · )?/, '');
+      if (type === 'source' && note) {
         const hint = document.createElement('small');
         hint.className = 'check-note';
-        hint.textContent = pair.review;
+        hint.textContent = note;
         part.append(hint);
       }
       span.append(part);
@@ -798,6 +812,17 @@ function openReader() {
   els.resultCard.querySelector('details').open = false;
   $('readerBody').scrollTop = readingDoc?.scroll || 0;
   if (selectedIndex >= 0) $('pair-' + selectedIndex)?.scrollIntoView({ block: 'nearest' });
+  else if (previewMode && currentPairs.length > 9) {
+    // Do not let distant shop names push a prominent road sign below the fold.
+    // Keep the full spatial order and all conditions in the reader.
+    const main = currentPairs.findIndex(
+      (p) =>
+        p.bbox &&
+        p.bbox.y1 - p.bbox.y0 > 0.1 &&
+        /^(?:NO (?:STOPPING|PARKING|ENTRY)|TOW[- ]AWAY ZONE|DO NOT ENTER)$/.test(p.source)
+    );
+    if (main > 0) $('pair-' + main)?.scrollIntoView({ block: 'start' });
+  }
 }
 window.addEventListener('popstate', (event) => {
   if (!els.resultCard.hidden && !event.state?.octReader) closeReader(true);
@@ -949,13 +974,11 @@ function scheduleLiveScan(delay = 160) {
         if (state.hide && !$('livePreview').hidden) hidePreview();
         if (state.moving) {
           if (!ctx.movingSince) ctx.movingSince = performance.now();
-          if (performance.now() - ctx.movingSince > 600)
-            setLiveStatus('잠시 멈춰 주세요 · 촬영 후 번역도 가능해요');
-        } else {
-          ctx.movingSince = 0;
-          if (busyJob !== ctx && shouldRead(state, ctx.confirm, performance.now()))
-            void liveScan(ctx, state, state.revision);
-        }
+          if (performance.now() - ctx.movingSince > 600 && !currentPairs.length)
+            setLiveStatus('천천히 비춰 주세요 · 멈추면 더 잘 읽어요');
+        } else ctx.movingSince = 0;
+        if (busyJob !== ctx && shouldRead(state, ctx.confirm, performance.now()))
+          void liveScan(ctx, state, state.revision);
       }
     } catch (e) {
       fail(ctx, '영상 확인 실패', e, startCamera);
@@ -997,9 +1020,11 @@ function submit(doc, ctx) {
       doc.engine = onlySource ? '원문 모드 · 번역 대기' : engine.translator?.name;
       showDocument(doc);
       const view = ctx.view;
-      if (!scanning(ctx) || !view || view.motion !== ctx.motion || view.revision !== ctx.motion.revision)
-        return;
-      previewTranslation(doc, view.lines);
+      if (!scanning(ctx) || !view || view.motion !== ctx.motion) return;
+      // Never put the translation of a previous scene over a new one.
+      const visible = view.revision === ctx.motion.revision;
+      if (visible) previewTranslation(doc, view.lines);
+      else hidePreview();
       const count =
         doc.pairs.length +
         '문장' +
@@ -1009,7 +1034,7 @@ function submit(doc, ctx) {
           ? '번역 실패 · 원문 유지 · 진단에서 오류 확인'
           : onlySource
             ? '원문 모드 · ' + count
-            : view.hint || '누적 번역 · ' + count,
+            : (visible && view.hint) || '누적 번역 · ' + count,
         failure ? 'error' : 'normal'
       );
     },
@@ -1065,11 +1090,35 @@ async function liveScan(ctx, motion, revision) {
     const doc = openDocument();
     if (!doc.pairs.length && !misses) setLiveStatus('화면에서 글자를 읽는 중…', 'busy');
     const frame = visibleVideoCanvas(els.video, els.frame, 2240);
-    const lines = await scanLive(engine, frame, misses, ctx, doc.tiny);
+    const changed = () => ctx.motion !== motion || motion.revision !== revision;
+    let lines = await scanLive(engine, frame, misses, ctx, doc.tiny, changed);
     if (!scanning(ctx)) return;
     stats.route = ctx.light?.normalize ? '그림자 보정' : '기본';
     stats.elapsed = Math.round(performance.now() - started) + ' ms (OCR)';
-    if (ctx.motion !== motion || motion.revision !== revision) return;
+    if (ctx.motion !== motion) return;
+    const moved = changed();
+    lines = combineSigns(sceneText(lines));
+    if (moved) {
+      lines = movingLines(lines);
+      if (lines.length) motion.accumulated = true;
+      if (!lines.length) {
+        if (!doc.pairs.length) setLiveStatus('글자가 흔들려요 · 잠시 멈춰 주세요');
+        return;
+      }
+    }
+    // A paused video can end on a blurred frame. Do not append a page
+    // of stray characters simply because that frame remains unchanged.
+    if (
+      !moved &&
+      motion.revision &&
+      lines.length &&
+      !lines.some(
+        (l) =>
+          l.confidence >= 65 &&
+          (/[a-z]{3}|[가-힣]{2}/i.test(l.source) || isValue(l.source) || /^[A-Z]{2,}$/.test(l.source))
+      )
+    )
+      lines = [];
     ctx.confirm = !lines.length && misses < 3;
     if (!lines.length) {
       hidePreview();
@@ -1090,7 +1139,8 @@ async function liveScan(ctx, motion, revision) {
     }
     misses = 0;
     doc.tiny = lines.some(({ bbox: b, lineHeight }) => b && (lineHeight || b.y1 - b.y0) * frame.height < 14);
-    const result = doc.scan.ingest(lines);
+    const incoming = motion.accumulated ? novelLabels(lines, doc.scan.sections) : lines;
+    const result = incoming.length ? doc.scan.ingest(incoming) : 'seen';
     const hint = ctx.truncated
       ? '긴 문서 · 아래쪽을 이어서 비춰 주세요'
       : lines.filter((l) => l.confidence < 65).length > lines.length / 3
@@ -1099,6 +1149,7 @@ async function liveScan(ctx, motion, revision) {
     ctx.view = { lines, hint, motion, revision };
     ctx.confirm = result === 'pending';
     if (doc.scan.revision === doc.revision) {
+      if (moved) return;
       previewTranslation(doc, lines);
       if (result === 'pending') setLiveStatus('글자를 다시 확인하는 중…', 'busy');
       else if (doc.pairs.length)
@@ -1174,6 +1225,7 @@ async function processImage(
     stage = '사진 인식 실패';
     const canvas = await bounded(imageToCanvas(blob), 15000, '사진 열기', ctx.signal);
     const started = performance.now();
+    ctx.hasDetail = await installed().catch(() => false);
     let lines = await scanPhoto(engine, canvas, ctx);
     ctx.signal.throwIfAborted();
     try {
@@ -1184,6 +1236,9 @@ async function processImage(
       ctx.detailFailed = true;
       log(ctx.detail);
     }
+    const readable = sceneText(lines);
+    ctx.sceneNoise = readable.length < lines.length;
+    lines = combineSigns(readable);
     stats.route = (ctx.light?.normalize ? '그림자 보정' : '기본') + (ctx.detail ? ' · ' + ctx.detail : '');
     if (ctx.detailRaw) stats.raw = '기본\n' + (stats.raw || '없음') + '\n\n정밀\n' + ctx.detailRaw;
     stats.elapsed = Math.round(performance.now() - started) + ' ms (OCR)';
@@ -1197,7 +1252,9 @@ async function processImage(
       setLiveStatus(
         ctx.detailFailed
           ? '정밀 인식 실패 · 진단 확인 또는 영역 번역'
-          : '글자가 안 보여요 · 영역 번역으로 글자만 선택해 주세요',
+          : ctx.sceneNoise && !ctx.hasDetail
+            ? '배경이 복잡해요 · 영역 번역 또는 정밀 인식을 이용하세요'
+            : '글자가 안 보여요 · 영역 번역으로 글자만 선택해 주세요',
         'error'
       );
       log('사진 인식 · 통과한 글자 없음');
@@ -1248,6 +1305,9 @@ async function processImage(
     ready();
     const uncertain = lines.filter((line) => line.confidence < 65 || line.review).length;
     if (ctx.detailFailed) setLiveStatus('정밀 인식 실패 · 기본 결과 표시 · 진단 확인', 'error');
+    else if (!ctx.hasDetail && (ctx.truncated || ctx.sceneNoise))
+      setLiveStatus('일부만 읽었어요 · 정밀 인식 버튼으로 설치할 수 있어요');
+    else if (ctx.sceneNoise) setLiveStatus('일부만 읽었어요 · 영역 번역 또는 정밀 인식을 이용하세요');
     else if (directional) setLiveStatus('사진 번역 완료 · 방향은 원본 화살표를 확인하세요');
     else if (ctx.noDetail) setLiveStatus('정밀 인식에서 찾지 못해 기본 결과를 표시해요');
     else if (lines.some((l) => l.review?.includes('두 판독')))

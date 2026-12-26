@@ -2,7 +2,7 @@
 // at point of use. The document and its blob worker can fetch blob URLs only.
 import { files, cacheName, verify } from './pack.js';
 
-async function read(bitmap, korean) {
+async function read(bitmap, korean, dense) {
   const det = 'PP-OCRv6_tiny_det',
     rec = korean ? 'korean_PP-OCRv5_mobile_rec' : 'PP-OCRv6_tiny_rec';
   const cache = await caches.open(cacheName),
@@ -34,9 +34,9 @@ async function read(bitmap, korean) {
         text_det_limit_side_len: 64,
         text_det_limit_type: 'min',
         text_det_max_side_limit: 4000,
-        text_det_thresh: 0.3,
-        text_det_box_thresh: 0.6,
-        text_det_unclip_ratio: 1.5,
+        text_det_thresh: dense ? 0.14 : 0.3,
+        text_det_box_thresh: dense ? 0.32 : 0.6,
+        text_det_unclip_ratio: dense ? 1.6 : 1.5,
         text_rec_score_thresh: 0
       }
     };
@@ -70,7 +70,7 @@ async function read(bitmap, korean) {
 window.onmessage = async ({ source, origin, data }) => {
   if (source !== parent || origin !== location.origin || !(data?.bitmap instanceof ImageBitmap)) return;
   try {
-    parent.postMessage({ items: await read(data.bitmap, data.lang === 'kor') }, origin);
+    parent.postMessage({ items: await read(data.bitmap, data.lang === 'kor', data.dense === true) }, origin);
   } catch (e) {
     parent.postMessage({ error: e.message }, origin);
   }

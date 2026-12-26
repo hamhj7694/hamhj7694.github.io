@@ -56,12 +56,15 @@ export function observe(video, frame, ctx) {
   state.anchor ??= thumb;
   state.prev = thumb;
   if (state.hide && performance.now() - state.last > 500) state.waiting = true;
+  state.movement = movement;
   state.moving = movement > 0.045;
   return state;
 }
 
 export function shouldRead(state, confirm, now) {
-  if (state.moving) return false;
+  // A slow pan may never produce a still sample. Limit moving reads to
+  // one per second and skip abrupt scene changes. Keep no frame queue.
+  if (state.moving && (!(state.movement < 0.38) || now - state.last < 1050)) return false;
   if (!state.waiting && now - state.last < (confirm ? 450 : 3200)) return false;
   state.last = now;
   state.waiting = false;

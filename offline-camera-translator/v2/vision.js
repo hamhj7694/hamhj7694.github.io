@@ -1,6 +1,6 @@
 import { shadowCandidate } from './lighting.js';
 import { pageView, enhance } from '../page.js';
-import { compatible, isValue, proofread } from '../correction.js';
+import { compatible, isValue, proofread, protectedParts } from '../correction.js';
 
 // Coordinates are fractions of the complete displayed image, including for
 // a crop recognized at a higher resolution.
@@ -215,17 +215,47 @@ function preparePage(canvas, ctx) {
   return view;
 }
 
-export async function scanLive(engine, canvas, misses, ctx, tiny = false) {
+// Text that was visible earlier may still be useful in the accumulated
+// document. Do not promote weak fragments from a moving view.
+export function movingLines(lines) {
+  return lines.filter(({ source, confidence, scores = [], bbox }) => {
+    // Motion plus a clipped word at an edge is not a reliable anchor.
+    if (bbox && (bbox.x0 < 0.005 || bbox.x1 > 0.995 || bbox.y0 < 0.004 || bbox.y1 > 0.996)) return false;
+    if (/^[a-z] | [a-z]$/i.test(source) && source.length < 10) return false;
+    if (confidence < 82 || scores.some((w) => w.confidence < 60)) return false;
+    if (!/[a-z]{4}|[가-힣]{2}/i.test(source) && !/^[A-Z]{3}$/.test(source)) return false;
+    if (/([a-z])\1{3}|[|{}\[\]<>]/i.test(source)) return false;
+    const compact = source.replace(/\s/g, '');
+    return (compact.match(/[a-z가-힣0-9]/gi)?.length || 0) >= compact.length * 0.75;
+  });
+}
+
+// Unrelated frames can contain a repeated stand-alone heading. Reuse
+// its earlier reading without collapsing case-sensitive codes or amounts.
+// Longer passages still go to ScanDocument for sequence alignment.
+export function novelLabels(lines, sections) {
+  if (!sections.length) return lines;
+  const key = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+  const label = (s) => !protectedParts(s) && /^[a-z가-힣]{4,}(?: :)?(?: [a-z가-힣]{2,})?$/i.test(s);
+  const known = new Set();
+  for (const section of sections) for (const { source } of section) if (label(source)) known.add(key(source));
+  return lines.filter((l) => !label(l.source) || !known.has(key(l.source)));
+}
+
+export async function scanLive(engine, canvas, misses, ctx, tiny = false, changed = () => false) {
   ctx.truncated = ctx.suspect = false;
   const page = preparePage(canvas, ctx);
   const image = page.image;
   const sparse = engine.lang === 'kor' || page.block ? 6 : 11;
   const alternate = sparse === 6 ? 11 : 6;
   const mode = misses % 3 === 2 ? alternate : sparse;
-  const frame = tiny
-    ? enlarged(image, FULL, 2320, 2500000, false)
-    : enlarged(image, FULL, 1660, 1450000, misses % 2 === 1);
+  const frame = ctx.motion?.moving
+    ? enlarged(image, FULL, 1360, 1050000, false)
+    : tiny
+      ? enlarged(image, FULL, 2320, 2500000, false)
+      : enlarged(image, FULL, 1660, 1450000, misses % 2 === 1);
   let lines = await read(engine, frame, FULL, mode, ctx);
+  if (changed()) return page.restore(lines);
   const small = smallPrint(lines, frame);
   // Resolve a weak first read on the SAME frame before the document sees it.
   // Otherwise a better pass can look like a new page and duplicate the text.
@@ -241,7 +271,7 @@ export async function scanLive(engine, canvas, misses, ctx, tiny = false) {
     )
       lines = retry;
   }
-  if (!lines.length && !(ctx.suspect && !misses)) {
+  if (!changed() && !lines.length && !(ctx.suspect && !misses)) {
     const rect = strips[misses % strips.length];
     const tile = enlarged(image, rect, 1640, 1500000, true);
     lines = await read(engine, tile, rect, 6, ctx);
@@ -249,11 +279,33 @@ export async function scanLive(engine, canvas, misses, ctx, tiny = false) {
   return page.restore(rejectPatternNoise(lines, ctx.light));
 }
 
+// Leaves, window frames and paving produce many isolated low-score boxes.
+// A few good words should survive, but the fragments must not win by count.
+export function fragmented(lines) {
+  return lines.length >= 5 && lines.filter((l) => l.confidence < 65).length >= lines.length * 0.55;
+}
+
+export function sceneText(lines) {
+  if (!fragmented(lines)) return lines;
+  return lines.filter(
+    (l) => l.confidence >= 72 && (/[a-z]{3}|[가-힣]{2}/i.test(l.source) || isValue(l.source))
+  );
+}
+
 async function photoLines(engine, canvas, ctx, block) {
   const first = engine.lang === 'kor' || block ? 6 : 11;
   ctx.report('사진 속 글자를 읽는 중…');
   const frame = enlarged(canvas, FULL, 2500, 3400000, false);
   const found = await read(engine, frame, FULL, first, ctx);
+  if (
+    ctx.hasDetail &&
+    (fragmented(found) ||
+      found.length === 60 ||
+      (found.length >= 12 && found.filter((l) => l.confidence < 70).length >= 3))
+  ) {
+    ctx.fastDetail = true;
+    return readingOrder(found);
+  }
   const small = found.some((line) => line.bbox && (line.bbox.y1 - line.bbox.y0) * frame.height < 18);
   if (found.length && !small && found.every((line) => line.confidence >= 75)) return readingOrder(found);
 
@@ -267,7 +319,7 @@ async function photoLines(engine, canvas, ctx, block) {
   ) {
     found.splice(0, found.length, ...alternate);
   } else if (!found.length || quality(alternate) >= quality(found) - 12) merge(found, alternate);
-  if (found.length && !small) return readingOrder(found);
+  if ((found.length && !small) || fragmented(found)) return readingOrder(found);
 
   const rects =
     canvas.width > canvas.height * 0.9 ? [0.18, 0, 0.36].map((x) => ({ x, y: 0, w: 0.64, h: 1 })) : strips;
@@ -308,6 +360,7 @@ export async function scanPhoto(engine, input, ctx) {
   const page = preparePage(input, ctx);
   const canvas = page.image;
   const lines = await photoLines(engine, canvas, ctx, page.block);
+  if (ctx.fastDetail) return page.restore(lines);
   const uncertain = lines
     .filter(
       (l) =>
@@ -334,4 +387,60 @@ export async function scanPhoto(engine, input, ctx) {
     reconcile(line, { ...other, bbox: line.bbox });
   }
   return page.restore(rejectPatternNoise(lines, ctx.light));
+}
+
+// Join only known stacked labels, in reading order in the same column.
+// Do not infer a missing negation, direction, price, day or time.
+export function combineSigns(lines) {
+  const label =
+    /^(?:NO (?:STOPPING|PARKING|SMOKING|ENTRY|LEFT TURN|RIGHT TURN)|TOW[- ]AWAY ZONE|DO NOT ENTER|RESERVED FOR|RESERVED FOR [A-Z]{3,}|EMERGENCY EXIT|INFORMATION DESK)$/;
+  const output = lines.slice();
+  const union = (a, b) => ({
+    x0: Math.min(a.x0, b.x0),
+    x1: Math.max(a.x1, b.x1),
+    y0: Math.min(a.y0, b.y0),
+    y1: Math.max(a.y1, b.y1)
+  });
+  for (let i = 0; i < output.length; i++) {
+    const line = output[i],
+      a = line.layout || line.bbox;
+    if (!a || line.confidence < 78) continue;
+    for (let j = i + 1; j < output.length; j++) {
+      const other = output[j],
+        b = other.layout || other.bbox;
+      if (!b || !line.bbox || !other.bbox) continue;
+      const gap = b.y0 - a.y1,
+        height = Math.max(a.y1 - a.y0, b.y1 - b.y0);
+      const overlap = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+      if (overlap < 0.6 * Math.min(a.x1 - a.x0, b.x1 - b.x0)) continue;
+      const source = line.source + ' ' + other.source;
+      // Keep short, vertically stacked conditions together. Never supply
+      // missing words or attach a condition from a neighboring column.
+      const continuation =
+        /^(?:DURING|BEFORE|AFTER|EXCEPT)(?: [A-Z]{2,})? [A-Z]{2,}$/.test(source) ||
+        /^EITHER SIDE$/.test(source) ||
+        /^No [A-Z]{2,6} (?:Parking|Stopping|Entry)(?: or(?: Waiting)?)?$/.test(source);
+      if (
+        other.confidence >= 78 &&
+        (b.y0 + b.y1 - a.y0 - a.y1) / 2 >= 0.28 * height &&
+        gap <= height &&
+        (label.test(source) || continuation)
+      ) {
+        output[i] = {
+          ...line,
+          source,
+          original: source,
+          confidence: Math.min(line.confidence, other.confidence),
+          bbox: union(line.bbox, other.bbox),
+          layout: union(a, b),
+          scores: [...(line.scores || []), ...(other.scores || [])],
+          review: line.review || other.review
+        };
+        output.splice(j, 1);
+        if (source === 'RESERVED FOR' || continuation) i--;
+      }
+      break;
+    }
+  }
+  return output;
 }

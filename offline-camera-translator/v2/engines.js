@@ -344,6 +344,13 @@ const signs = [
   ['NO SMOKING', '금연'],
   ['RESTROOM', '화장실'],
   ['NO PARKING', '주차 금지'],
+  ['NO STOPPING', '정차 금지'],
+  ['TOW-AWAY ZONE', '견인 구역'],
+  ['BETWEEN SIGNS', '표지판 사이'],
+  ['EITHER SIDE', '양쪽 모두'],
+  ['NO LEFT TURN', '좌회전 금지'],
+  ['NO RIGHT TURN', '우회전 금지'],
+  ['DO NOT ENTER', '진입 금지'],
   ['INFORMATION DESK', '안내 데스크']
 ];
 const signTable = {
@@ -404,7 +411,14 @@ export class LocalEngine {
       langPath: base,
       cacheMethod: 'none',
       workerBlobURL: false,
-      errorHandler: (err) => rejectWorker(new Error(err && String(err)!=='undefined' ? errorText(err) : 'OCR 워커를 열 수 없어요. 오프라인 설치와 저장 공간을 확인해 주세요.'))
+      errorHandler: (err) =>
+        rejectWorker(
+          new Error(
+            err && String(err) !== 'undefined'
+              ? errorText(err)
+              : 'OCR 워커를 열 수 없어요. 오프라인 설치와 저장 공간을 확인해 주세요.'
+          )
+        )
     });
     try {
       this.ocr = await bounded(Promise.race([starting, failed]), 30000, 'OCR 초기화', signal);
@@ -427,9 +441,15 @@ export class LocalEngine {
     // A mode change halfway through used to terminate that worker before
     // toBlob completed. Keep encoding on our side of the cancellation check.
     signal.throwIfAborted();
-    const input = typeof canvas?.toBlob === 'function'
-      ? await bounded(canvasToBlob(canvas).then(blob => blob.arrayBuffer()), 10000, '인식 이미지 준비', signal)
-      : canvas;
+    const input =
+      typeof canvas?.toBlob === 'function'
+        ? await bounded(
+            canvasToBlob(canvas).then((blob) => blob.arrayBuffer()),
+            10000,
+            '인식 이미지 준비',
+            signal
+          )
+        : canvas;
     signal.throwIfAborted();
     const worker = this.ocr;
     try {
@@ -510,7 +530,10 @@ export class LocalEngine {
     const answers = new Map(
       lines.map((text) => [
         text,
-        isValue(text) ? text : (signTable[this.direction].get(text) ?? this.cache.get(text))
+        isValue(text)
+          ? text
+          : (signTable[this.direction].get(text === 'TOW AWAY ZONE' ? 'TOW-AWAY ZONE' : text) ??
+            this.cache.get(text))
       ])
     );
     const missing = [...answers.keys()].filter((text) => !answers.get(text));

@@ -3,9 +3,16 @@ import assert from 'node:assert/strict';
 import { access, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { latestQueue, motionRatio, shouldRead, preferStill } from '../flow.js';
-import { asLines, chooseLines } from '../precision.js';
+import { asLines, chooseLines, fillPageGaps } from '../precision.js';
 import { files, total, verify } from '../pack.js';
-import { rejectPatternNoise, videoCrop } from '../vision.js';
+import {
+  rejectPatternNoise,
+  videoCrop,
+  movingLines,
+  sceneText,
+  combineSigns,
+  novelLabels
+} from '../vision.js';
 import { ScanDocument } from '../../document.js';
 
 const root = new URL('../', import.meta.url);
@@ -137,4 +144,100 @@ test('fewer complete lines can cover out-of-order fragments without hiding an un
   assert.equal(chooseLines(fragments, whole, false), whole);
   fragments.push(row('No cash', 96));
   assert.equal(chooseLines(fragments, whole, false), fragments);
+});
+
+test('slow panning periodically starts OCR but fast transitions do not', () => {
+  const state = { moving: true, movement: 0.07, waiting: true, last: 0 };
+  assert.equal(shouldRead(state, false, 320), false);
+  assert.equal(shouldRead(state, false, 1100), true);
+  assert.equal(shouldRead(state, true, 1300), false);
+  state.movement = 0.75;
+  assert.equal(shouldRead(state, true, 4000), false);
+});
+test('moving views retain readable words but reject weak or clipped fragments', () => {
+  const title = row('Image processing');
+  const edge = { ...row('cropped'), bbox: { x0: 0, x1: 0.5, y0: 0.4, y1: 0.5 } };
+  assert.deepEqual(
+    movingLines([
+      row('ox'),
+      row('noise', 48),
+      title,
+      edge,
+      { ...row('weak title'), scores: [{ confidence: 12 }] }
+    ]),
+    [title]
+  );
+  assert.deepEqual(
+    movingLines([row('출입 금지')]).map((l) => l.source),
+    ['출입 금지']
+  );
+});
+test('a repeated live label stays unique without removing quantities or full clauses', () => {
+  const labels = [row('Extraction'), row('Gate 12'), row('Read this whole paragraph.')];
+  const group = [...labels, row('Gate 13'), row('extraction')];
+  assert.deepEqual(novelLabels(group, [labels]), [labels[1], labels[2], group[3]]);
+});
+test('many background fragments cannot outrank a short clear sign', () => {
+  const leaves = Array.from({ length: 48 }, () => row('xd', 35));
+  const sign = [row('TOW-AWAY', 99), row('ZONE', 94)];
+  assert.equal(chooseLines(leaves, sign, false), sign);
+  assert.deepEqual(sceneText(leaves), []);
+  const condition = row('NO REFUNDS', 96);
+  const first = [...leaves, condition];
+  assert.equal(chooseLines(first, sign, false), first);
+  assert.deepEqual(sceneText(first), [condition]);
+});
+test('stacked sign words need both horizontal and vertical proximity', () => {
+  const a = { ...row('NO'), bbox: { x0: 0.1, x1: 0.25, y0: 0.1, y1: 0.16 } };
+  const b = { ...row('PARKING'), bbox: { x0: 0.05, x1: 0.33, y0: 0.17, y1: 0.23 } };
+  const c = { ...row('PARKING'), bbox: { x0: 0.63, x1: 0.93, y0: 0.17, y1: 0.23 } };
+  const pair = combineSigns([a, c, b]);
+  assert.equal(pair[0].source, 'NO PARKING');
+  assert.deepEqual(pair[0].bbox, { x0: 0.05, x1: 0.33, y0: 0.1, y1: 0.23 });
+  assert.deepEqual(combineSigns([a, c]), [a, c]);
+  assert.equal(combineSigns([a, { ...b, confidence: 40 }]).length, 2);
+  assert.equal(combineSigns([a, { ...b, bbox: { ...b.bbox, y0: 0.7, y1: 0.76 } }]).length, 2);
+  assert.equal(combineSigns([a, { ...b, source: 'SMOKE' }]).length, 2);
+});
+test('a dense page can recover an omitted band without duplicating text already covered', () => {
+  const line = (source, y) => ({ ...row(source, 93), bbox: { x0: 0.1, x1: 0.8, y0: y, y1: y + 0.025 } });
+  const dense = Array.from({ length: 18 }, (_, i) => line('Text in the margin', i * 0.04 + 0.12));
+  const result = fillPageGaps(
+    [
+      line('First complete line', 0.02),
+      line('Duplicate span', 0.12),
+      { ...line('Uncertain text', 0.04), confidence: 27 }
+    ],
+    dense
+  );
+  assert.equal(result.length, 19);
+  assert.equal(result[0].source, 'First complete line');
+  assert.ok(result[0].review);
+});
+
+test('stacked conditions retain all words and stay in their own column', () => {
+  const group = ['DURING', 'STREET', 'CLEANING'].map((s, i) => ({
+    ...row(s),
+    bbox: { x0: 0.1, x1: 0.44, y0: i * 0.1, y1: i * 0.1 + 0.09 }
+  }));
+  assert.deepEqual(
+    combineSigns(group).map((l) => l.source),
+    ['DURING STREET CLEANING']
+  );
+  group[2].bbox.x0 = 0.6;
+  group[2].bbox.x1 = 0.95;
+  assert.deepEqual(
+    combineSigns(group).map((l) => l.source),
+    ['DURING STREET', 'CLEANING']
+  );
+});
+
+test('the center of an angled word can be below another despite intersecting boxes', () => {
+  const lines = ['AFTER', 'OFFICE', 'HOURS'].map((s, i) => ({
+    ...row(s),
+    bbox: { x0: 0.2, x1: 0.5, y0: 0.2 + i * 0.08, y1: 0.42 + i * 0.08 }
+  }));
+  assert.equal(combineSigns(lines)[0].source, 'AFTER OFFICE HOURS');
+  lines[1].bbox = lines[0].bbox;
+  assert.equal(combineSigns(lines)[0].source, 'AFTER');
 });
