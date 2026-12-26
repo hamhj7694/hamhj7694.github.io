@@ -69,7 +69,35 @@ export function areaPicker(byId, onCrop, onError) {
     bounds = byId('cropBounds'),
     box = byId('cropBox'),
     img = byId('cropImage');
-  let origin, rect, source;
+  let origin, rect, source, rotated;
+  byId('turnCrop').onclick = async () => {
+    const file = source;
+    byId('turnCrop').disabled = byId('applyCrop').disabled = true;
+    try {
+      const image = await imageToCanvas(file);
+      const result = document.createElement('canvas');
+      result.width = image.height;
+      result.height = image.width;
+      const c = result.getContext('2d');
+      c.translate(0, result.height);
+      c.rotate(-Math.PI / 2);
+      c.drawImage(image, 0, 0);
+      const blob = await canvasToBlob(result);
+      if (!dialog.open || file !== source) return;
+      if (rotated) URL.revokeObjectURL(rotated);
+      source = blob;
+      rotated = URL.createObjectURL(blob);
+      img.src = rotated;
+      draw({ x: 0, y: 0 }, { x: 1, y: 1 });
+    } catch (e) {
+      if (dialog.open && file === source) {
+        dialog.close();
+        onError(e);
+      }
+    } finally {
+      byId('turnCrop').disabled = false;
+    }
+  };
   const limit = (n) => Math.max(0, Math.min(1, n));
   function point(event) {
     const r = bounds.getBoundingClientRect();
@@ -104,13 +132,15 @@ export function areaPicker(byId, onCrop, onError) {
   };
   byId('closeCrop').onclick = () => dialog.close();
   dialog.onclose = () => {
+    if (rotated) URL.revokeObjectURL(rotated);
+    rotated = null;
     img.removeAttribute('src');
     source = null;
   };
   byId('applyCrop').onclick = async () => {
     const { x, y, w, h } = rect,
       file = source;
-    byId('applyCrop').disabled = true;
+    byId('turnCrop').disabled = byId('applyCrop').disabled = true;
     try {
       const crop = await imageToCanvas(file, 3000, (W, H) => ({
         x: x * W,
@@ -131,6 +161,7 @@ export function areaPicker(byId, onCrop, onError) {
     }
   };
   return (url, blob) => {
+    byId('turnCrop').disabled = false;
     source = blob;
     img.src = url;
     draw({ x: 0.06, y: 0.23 }, { x: 0.94, y: 0.77 });

@@ -1,15 +1,15 @@
 // One photo per frame. All executable bytes and weights are checked again
 // at point of use. The document and its blob worker can fetch blob URLs only.
-import { files, cacheName, verify } from './pack.js';
+import { files, writingModel, cacheName, verify } from './pack.js';
 
-async function read(bitmap, korean, dense) {
+async function read(bitmap, korean, dense, writing) {
   const det = 'PP-OCRv6_tiny_det',
-    rec = korean ? 'korean_PP-OCRv5_mobile_rec' : 'PP-OCRv6_tiny_rec';
+    rec = korean ? 'korean_PP-OCRv5_mobile_rec' : writing ? 'PP-OCRv6_small_rec' : 'PP-OCRv6_tiny_rec';
   const cache = await caches.open(cacheName),
     urls = [];
   let worker;
   async function local(name, mime = 'application/octet-stream') {
-    const file = files.find((f) => f.name === name);
+    const file = [...files, writingModel].find((f) => f.name === name);
     const hit = await cache.match(file.url);
     if (!hit) throw Error('정밀 인식을 다시 설치해 주세요');
     const bytes = await hit.arrayBuffer();
@@ -70,7 +70,10 @@ async function read(bitmap, korean, dense) {
 window.onmessage = async ({ source, origin, data }) => {
   if (source !== parent || origin !== location.origin || !(data?.bitmap instanceof ImageBitmap)) return;
   try {
-    parent.postMessage({ items: await read(data.bitmap, data.lang === 'kor', data.dense === true) }, origin);
+    parent.postMessage(
+      { items: await read(data.bitmap, data.lang === 'kor', data.dense === true, data.writing === true) },
+      origin
+    );
   } catch (e) {
     parent.postMessage({ error: e.message }, origin);
   }

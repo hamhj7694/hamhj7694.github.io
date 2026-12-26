@@ -1,5 +1,6 @@
 import { observe, shouldRead, latestQueue } from './flow.js';
 import { setupPack } from './addon.js';
+import { printUnits, needsReview } from './print.js';
 import { installed } from './pack.js';
 import { refinePhoto } from './precision.js';
 import { LocalEngine, bounded, errorText } from './engines.js';
@@ -22,7 +23,7 @@ import { installExports, wrapText } from '../exports.js';
 
 import { areaPicker, captureStill, requestCamera } from './camera.js';
 
-const VERSION = 'v2-r4';
+const VERSION = 'v2-r5';
 const documents = new Map();
 let readingDoc = null,
   parallel = false,
@@ -220,8 +221,13 @@ function controls() {
   els.captureButton.disabled = preparing || (!previewMode && !stream);
   els.prepareButton.disabled = preparing;
   $('zoomButton').hidden = preparing || !stream || previewMode;
-  $('areaTools').hidden = preparing || !previewMode || !currentImageBlob || !els.placeholder.hidden;
-  $('resetArea').hidden = !fullPhoto || fullPhoto === currentImageBlob;
+  const tools = $('areaTools');
+  tools.hidden = !previewMode || !currentImageBlob || !els.placeholder.hidden;
+  $('precisionButton').hidden = preparing;
+  $('writingButton').hidden = direction !== 'en-ko' || Boolean(preparing && activeJob?.writing);
+  $('readAgain').hidden = !previewMode || preparing || !activeJob?.interrupted;
+  $('selectArea').textContent = preparing ? '영역 먼저 선택' : '영역 번역';
+  $('resetArea').hidden = preparing || !fullPhoto || fullPhoto === currentImageBlob;
   if (preparing || previewMode || !stream || mode !== 'live') hidePreview();
   $('overlayToggle').hidden = !previewMode || !liveItems.length || preparing;
   const shoot = mode === 'photo' && !previewMode;
@@ -667,7 +673,21 @@ function renderResult() {
   $('newDocument').hidden = !doc;
   const raw = rawResult();
   els.resultCard.classList.toggle('raw', raw);
+  const review = raw && previewMode && currentPairs.some((p) => p.checkFirst);
+  els.resultCard.classList.toggle('check-first', review);
   $('recover').hidden = $('copyRaw').hidden = !raw;
+  $('recover').textContent = review ? '그대로 번역하기' : '읽은 원문 번역하기';
+  els.originalEditor.oninput = review
+    ? () => {
+        const hasText = !!els.originalEditor.value.trim();
+        $('recover').disabled = !hasText;
+        $('recover').textContent =
+          els.originalEditor.value === currentPairs.map((l) => l.source).join('\n')
+            ? '그대로 번역하기'
+            : '수정한 원문 번역';
+      }
+    : null;
+  $('recover').disabled = false;
   $('askDocument').hidden = $('showSources').hidden = $('exportButton').hidden = raw;
   $('resultTitle').textContent = raw
     ? '인식한 원문'
@@ -688,6 +708,14 @@ function renderResult() {
     : info + (sections > 1 ? ' · 점선은 별도 구간이에요.' : ' · 문장을 누르면 원문이 보여요.');
   const conflict = currentPairs.some((p) => p.review?.includes('두 판독'));
   if (conflict) $('readingMeta').textContent = info + ' · 두 판독의 숫자·조건이 달라요. 원본을 확인하세요.';
+  if (review)
+    $('resultTitle').textContent = currentEngine.startsWith('영어 필기') ? '영어 필기 확인' : '원문 확인';
+  if (review)
+    $('readingMeta').textContent = '원문에 틀린 글자가 있을 수 있어요. 아래에서 직접 고친 뒤 번역하세요.';
+  else if (previewMode && activeJob?.truncated)
+    $('readingMeta').textContent = info + ' · 지면의 일부예요. 닫고 영역 번역으로 한 단씩 확인하세요.';
+  if (!raw && currentPairs.some((l) => l.translationCheck))
+    $('readingMeta').textContent += ' · 번역이 불완전한 항목은 원문도 확인하세요.';
   const corrected = currentPairs.filter((p) => p.correction).length;
   const uncertain = currentPairs.filter((p) => p.review).length;
   $('nextReview').hidden = !corrected && !uncertain;
@@ -809,7 +837,7 @@ function openReader() {
   renderResult();
   if (els.resultCard.hidden && !history.state?.octReader) history.pushState({ octReader: true }, '');
   els.resultCard.hidden = false;
-  els.resultCard.querySelector('details').open = false;
+  els.resultCard.querySelector('details').open = els.resultCard.classList.contains('check-first');
   $('readerBody').scrollTop = readingDoc?.scroll || 0;
   if (selectedIndex >= 0) $('pair-' + selectedIndex)?.scrollIntoView({ block: 'nearest' });
   else if (previewMode && currentPairs.length > 9) {
@@ -929,7 +957,24 @@ async function translatedItems(lines, ctx) {
   );
   ctx.signal.throwIfAborted();
   currentEngine = engine.translator.name;
-  return lines.map((line, i) => ({ ...line, target: targets[i] }));
+  return lines.map((line, i) => {
+    const target = targets[i];
+    if (
+      ctx.kind === 'photo' &&
+      engine.lang === 'eng' &&
+      line.source.length > 12 &&
+      /[A-Za-z]{3}/.test(line.source) &&
+      (!/[가-힣]/.test(target) || (target.match(/[A-Za-z]/g) || []).length > line.source.length * 0.55)
+    ) {
+      return {
+        ...line,
+        target,
+        translationCheck: true,
+        review: [line.review, '영어가 많이 남아 있어요. 원문을 확인하세요'].filter(Boolean).join(' · ')
+      };
+    }
+    return { ...line, target };
+  });
 }
 
 function display(items, canvas) {
@@ -1058,7 +1103,13 @@ async function checkOtherLanguage(frame, ctx) {
     log('저장된 반대 방향 모델 확인 중');
     setLiveStatus('글자와 번역 방향을 확인하는 중…', 'busy');
     await other.prepareOcr(local);
-    const data = await other.recognize(frame, other.lang === 'kor' ? 6 : 11, ctx.signal);
+    const data = await other.recognize(
+      frame,
+      other.lang === 'kor' ? 6 : 11,
+      ctx.signal,
+      !photo,
+      photo ? 8000 : 25000
+    );
     const chars = data.text.match(other.lang === 'kor' ? /[가-힣]/g : /[a-z]/gi);
     if (!valid() || !(chars?.length >= 3 && data.confidence >= 65)) return false;
     await other.prepareTranslation(local);
@@ -1171,7 +1222,19 @@ const choose = areaPicker(
   (blob) => processImage(blob, false, fullPhoto),
   (e) => setLiveStatus('영역 선택 실패 · ' + errorText(e), 'error')
 );
-$('selectArea').onclick = () => choose(previewURL, currentImageBlob);
+function interruptPhoto() {
+  if (!preparing) return;
+  const job = beginJob('photo');
+  job.interrupted = true;
+  ready();
+  setLiveStatus('인식을 멈췄어요 · 범위를 고르거나 다시 읽으세요');
+}
+$('selectArea').onclick = () => {
+  if (!currentImageBlob) return;
+  interruptPhoto();
+  choose(previewURL, currentImageBlob);
+};
+$('readAgain').onclick = () => processImage(currentImageBlob, false, fullPhoto);
 $('resetArea').onclick = () => processImage(fullPhoto);
 // Never infer the direction of a road sign. Keep independent labels,
 // distances and their actual boxes. Leave the photograph visible by default.
@@ -1203,6 +1266,8 @@ async function processImage(
   if (!blob) return;
   const ctx = beginJob('photo');
   ctx.cacheOnly = cacheOnly;
+  ctx.area = original !== blob;
+  ctx.writing = precise === 'writing' && engine.lang === 'eng';
   releaseCamera();
   clearPhoto();
   clearResults();
@@ -1222,11 +1287,22 @@ async function processImage(
     // Keep the frozen image visible while OCR runs. Saving is enabled only
     // after this image's OCR/translation has finished.
     els.placeholder.hidden = true;
+    controls();
     stage = '사진 인식 실패';
     const canvas = await bounded(imageToCanvas(blob), 15000, '사진 열기', ctx.signal);
     const started = performance.now();
     ctx.hasDetail = await installed().catch(() => false);
-    let lines = await scanPhoto(engine, canvas, ctx);
+    let lines = [];
+    if (!ctx.writing) {
+      try {
+        lines = await scanPhoto(engine, canvas, ctx);
+      } catch (e) {
+        ctx.signal.throwIfAborted();
+        if (!ctx.hasDetail || !String(e.message).includes('글자 인식 시간 초과')) throw e;
+        log('기본 인식 제한 시간 초과 · 정밀 인식으로 전환');
+        ctx.fastDetail = true;
+      }
+    }
     ctx.signal.throwIfAborted();
     try {
       lines = await refinePhoto(canvas, lines, engine.lang, ctx, precise);
@@ -1236,14 +1312,25 @@ async function processImage(
       ctx.detailFailed = true;
       log(ctx.detail);
     }
-    const readable = sceneText(lines);
+    if (ctx.packFirst && !lines.length) {
+      ctx.signal.throwIfAborted();
+      ctx.report('기본 인식으로 지면을 다시 확인하고 있어요');
+      ctx.hasDetail = false;
+      lines = await scanPhoto(engine, canvas, ctx);
+      ctx.hasDetail = true;
+    }
+    const readable = ctx.writing ? lines : sceneText(lines);
     ctx.sceneNoise = readable.length < lines.length;
     lines = combineSigns(readable);
-    stats.route = (ctx.light?.normalize ? '그림자 보정' : '기본') + (ctx.detail ? ' · ' + ctx.detail : '');
+    if (ctx.sceneNoise && !ctx.writing && lines.length && lines.every((l) => /^\d$/.test(l.source)))
+      lines = [];
+    stats.route =
+      (ctx.print ? '지면 분석' : ctx.light?.normalize ? '그림자 보정' : '기본') +
+      (ctx.detail ? ' · ' + ctx.detail : '');
     if (ctx.detailRaw) stats.raw = '기본\n' + (stats.raw || '없음') + '\n\n정밀\n' + ctx.detailRaw;
     stats.elapsed = Math.round(performance.now() - started) + ' ms (OCR)';
     ctx.signal.throwIfAborted();
-    if (ctx.suspect && !lines.some((l) => l.confidence >= 60)) {
+    if (!ctx.writing && !ctx.print && ctx.suspect && !lines.some((l) => l.confidence >= 60)) {
       if (await checkOtherLanguage(canvas, ctx)) return;
       ctx.signal.throwIfAborted();
     }
@@ -1264,7 +1351,24 @@ async function processImage(
     const directional =
       lines.some((l) => /[←→↑↓↗↘↙↖⬅➡⬆⬇]/u.test(l.source)) ||
       lines.filter((l) => /\d\s*(km|m|㎞)\b/i.test(l.source)).length > 1;
-    const units = directional ? signUnits(lines) : photoUnits(lines, engine.lang);
+    const units = directional
+      ? signUnits(lines)
+      : ctx.print && lines.every((l) => l.bbox)
+        ? printUnits(lines)
+        : photoUnits(lines, engine.lang);
+    if (units.length && (ctx.writing || (!ctx.print && needsReview(lines, ctx.sceneNoise, engine.lang)))) {
+      stats.recognized = units
+        .map((u) => u.source)
+        .join('\n')
+        .slice(0, 450);
+      currentEngine = ctx.writing ? '영어 필기 · 원문 확인' : '인식 불확실 · 원문 확인';
+      imageSize = { width: canvas.width, height: canvas.height };
+      setCurrentFromItems(units.map((u) => ({ ...u, target: '', checkFirst: true })));
+      ready();
+      setLiveStatus('원문 확인이 필요해요 · 고친 뒤 번역하세요');
+      openReader();
+      return;
+    }
     if (!units.length) {
       ready();
       setLiveStatus('인식한 문장이 없어요 · 영역을 선택해 주세요', 'error');
@@ -1295,7 +1399,8 @@ async function processImage(
     }
     ctx.signal.throwIfAborted();
     display(items, canvas);
-    if (items.length > 9 || directional) {
+    const longPage = items.length > 9 || Boolean(ctx.print && items.some((i) => i.source.length > 160));
+    if (longPage || directional) {
       // A dense page is easier to read in the document view. Keep the
       // translated overlay available on demand without obscuring the page.
       $('sourceMasks').hidden = els.overlayLayer.hidden = true;
@@ -1305,9 +1410,12 @@ async function processImage(
     ready();
     const uncertain = lines.filter((line) => line.confidence < 65 || line.review).length;
     if (ctx.detailFailed) setLiveStatus('정밀 인식 실패 · 기본 결과 표시 · 진단 확인', 'error');
+    else if (ctx.print && ctx.truncated) setLiveStatus('지면 일부만 읽었어요 · 영역 번역으로 확인하세요');
     else if (!ctx.hasDetail && (ctx.truncated || ctx.sceneNoise))
       setLiveStatus('일부만 읽었어요 · 정밀 인식 버튼으로 설치할 수 있어요');
     else if (ctx.sceneNoise) setLiveStatus('일부만 읽었어요 · 영역 번역 또는 정밀 인식을 이용하세요');
+    else if (items.some((i) => i.translationCheck))
+      setLiveStatus('번역에 영어가 남아 있어요 · 원문을 확인하세요');
     else if (directional) setLiveStatus('사진 번역 완료 · 방향은 원본 화살표를 확인하세요');
     else if (ctx.noDetail) setLiveStatus('정밀 인식에서 찾지 못해 기본 결과를 표시해요');
     else if (lines.some((l) => l.review?.includes('두 판독')))
@@ -1321,9 +1429,17 @@ async function processImage(
             : `사진 번역 완료 · ${items.length}개 항목`,
         1
       );
-    if (items.length > 9 && !directional) openReader();
+    if (longPage && !directional) openReader();
   } catch (e) {
-    fail(ctx, stage, e, () => processImage(blob));
+    if (!ctx.signal.aborted && !ctx.stage && currentImageBlob === blob && els.preview.naturalWidth) {
+      log(stage + ' · ' + errorText(e));
+      const job = beginJob('photo');
+      job.interrupted = true;
+      ready();
+      setLiveStatus(stage + ' · ' + errorText(e) + ' · 영역 번역을 이용하세요', 'error');
+      return;
+    }
+    fail(ctx, stage, e, () => processImage(blob, false, original, precise));
   }
 }
 
@@ -1468,9 +1584,15 @@ $('copyRaw').onclick = async () => {
 };
 
 $('recover').onclick = async () => {
+  const items = currentPairs;
+  if (
+    currentPairs.some((p) => p.checkFirst) &&
+    els.originalEditor.value !== items.map((l) => l.source).join('\n')
+  ) {
+    return completeTranslation(els.originalEditor.value, true);
+  }
   const ctx = beginJob(stream ? 'camera' : 'photo');
   ctx.recovering = true;
-  const items = currentPairs;
   $('recover').disabled = true;
   try {
     await engine.prepareTranslation({
@@ -1491,7 +1613,7 @@ $('recover').onclick = async () => {
     setCurrentFromItems(translated);
     if (previewMode && imageSize) {
       renderOverlay(translated, imageSize.width, imageSize.height);
-      if (translated.some((i) => i.review?.includes('표지판'))) {
+      if (translated.length > 9 || translated.some((i) => i.review?.includes('표지판'))) {
         $('sourceMasks').hidden = els.overlayLayer.hidden = true;
         $('overlayToggle').textContent = '번역 보기';
         $('overlayToggle').setAttribute('aria-pressed', 'false');
@@ -1512,24 +1634,33 @@ $('recover').onclick = async () => {
   }
 };
 let refineAfterInstall = null;
-setupPack($, log, () => {
-  if (refineAfterInstall && currentImageBlob === refineAfterInstall && !els.toolsCard.hidden) {
+setupPack($, log, (writing) => {
+  if (
+    refineAfterInstall &&
+    currentImageBlob === refineAfterInstall.blob &&
+    writing === refineAfterInstall.writing &&
+    !els.toolsCard.hidden
+  ) {
     els.toolsCard.hidden = true;
-    void processImage(currentImageBlob, false, fullPhoto, true);
+    void processImage(currentImageBlob, false, fullPhoto, writing ? 'writing' : true);
   }
   refineAfterInstall = null;
 });
-$('precisionButton').onclick = async () => {
+$('precisionButton').onclick = () => usePack(false);
+$('writingButton').onclick = () => usePack(true);
+async function usePack(writing) {
+  interruptPhoto();
   const input = currentImageBlob;
   if (!input) return;
-  if (await installed().catch(() => false)) {
-    if (input === currentImageBlob) void processImage(input, false, fullPhoto, true);
+  if (await installed(writing).catch(() => false)) {
+    if (input === currentImageBlob) void processImage(input, false, fullPhoto, writing ? 'writing' : true);
   } else {
-    refineAfterInstall = input;
+    if (input !== currentImageBlob) return;
+    refineAfterInstall = { blob: input, writing };
     els.toolsButton.click();
-    $('packButton').focus();
+    $(writing ? 'writingPack' : 'packButton').focus();
   }
-};
+}
 
 // Neither the assistant nor its model runs in the camera/translation path.
 const aiDialog = $('aiDialog');

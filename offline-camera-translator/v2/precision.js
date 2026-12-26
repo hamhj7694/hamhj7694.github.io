@@ -1,10 +1,11 @@
+import { paperView } from './paper.js';
 import { bounded } from './engines.js';
 import { protectedParts, isValue } from '../correction.js';
 import { pageView } from '../page.js';
 import { installed } from './pack.js';
 import { fragmented } from './vision.js';
 
-export async function predict(canvas, lang, signal, dense = false) {
+export async function predict(canvas, lang, signal, dense = false, writing = false) {
   const iframe = document.createElement('iframe');
   iframe.hidden = true;
   const bitmap = await createImageBitmap(canvas);
@@ -19,7 +20,7 @@ export async function predict(canvas, lang, signal, dense = false) {
       };
       window.addEventListener('message', receive);
       iframe.onload = () =>
-        iframe.contentWindow.postMessage({ bitmap, lang, dense }, location.origin, [bitmap]);
+        iframe.contentWindow.postMessage({ bitmap, lang, dense, writing }, location.origin, [bitmap]);
       iframe.onerror = () => reject(Error('정밀 인식 화면 오류'));
       iframe.src = new URL('./reader.html', import.meta.url);
       document.body.append(iframe);
@@ -119,6 +120,7 @@ export function fillPageGaps(first, next) {
 
 export async function refinePhoto(input, first, lang, ctx, force) {
   const light = ctx.light;
+  if (ctx.printOK && !force) return first;
   const difficult =
     !first.length ||
     ctx.fastDetail ||
@@ -126,16 +128,20 @@ export async function refinePhoto(input, first, lang, ctx, force) {
     first.some((l) => l.confidence < 72) ||
     (light?.low < 85 && light.high > 165);
   if (!force && !difficult) return first;
-  if (!(ctx.hasDetail ?? (await installed()))) return first;
+  if (!ctx.writing && !(ctx.hasDetail ?? (await installed()))) return first;
   ctx.signal.throwIfAborted();
   ctx.report('사진의 글자 위치를 다시 찾는 중…');
   // The detector sees whole words more readily at an intermediate size.
   // Scale before deskew. Coordinates already use fractions of the image.
   // Keep the explicit precision action available at native resolution.
-  const dense = lang === 'eng' && first.length === 60 && first.filter((l) => l.confidence >= 80).length >= 30;
-  const scale = (dense ? 1152 : 1440) / Math.max(input.width, input.height);
+  const dense =
+    !ctx.print &&
+    lang === 'eng' &&
+    first.length === 60 &&
+    first.filter((l) => l.confidence >= 80).length >= 30;
+  const scale = (dense || ctx.writing ? 1152 : 1440) / Math.max(input.width, input.height);
   let image = input;
-  if (!force && scale < 1 && (first.length >= 5 || ctx.fastDetail)) {
+  if (!ctx.print && scale < 1 && (ctx.writing || (!force && (first.length >= 5 || ctx.fastDetail)))) {
     image = document.createElement('canvas');
     image.width = Math.round(input.width * scale);
     image.height = Math.round(input.height * scale);
@@ -143,14 +149,22 @@ export async function refinePhoto(input, first, lang, ctx, force) {
     brush.imageSmoothingQuality = dense ? 'low' : 'high';
     brush.drawImage(input, 0, 0, image.width, image.height);
   }
-  const page = pageView(image);
+  const page = ctx.print
+    ? paperView(input, ctx.print.angle, ctx.print.strip ? 1152 : ctx.print.news ? 1100 : 1440)
+    : pageView(image);
   let items;
   const attempt = new AbortController();
   const abort = () => attempt.abort(ctx.signal.reason);
   ctx.signal.addEventListener('abort', abort, { once: true });
   if (first.length) ctx.skip?.(() => attempt.abort());
   try {
-    items = await predict(page.image, lang, attempt.signal, dense);
+    items = await predict(
+      page.image,
+      lang,
+      attempt.signal,
+      dense || ctx.writing || Boolean(ctx.print?.strip),
+      ctx.writing
+    );
   } catch (e) {
     ctx.signal.throwIfAborted();
     if (!attempt.signal.aborted) throw e;
@@ -165,8 +179,9 @@ export async function refinePhoto(input, first, lang, ctx, force) {
   if (next.length > 60) ctx.truncated = true;
   const detected = page.restore(next.slice(0, 60));
   const candidate = dense && !force ? fillPageGaps(first, detected) : detected;
-  const chosen = chooseLines(first, candidate, force);
-  if (chosen === candidate) ctx.truncated = next.length > 60;
+  const chosen = chooseLines(first, candidate, force || Boolean(ctx.print && candidate.length));
+  ctx.usingPack = chosen === candidate;
+  if (chosen === candidate) ctx.truncated = next.length > 60 || Boolean(ctx.print?.news);
   if (force && !next.length && first.length) ctx.noDetail = true;
   ctx.detail =
     '기본 ' +

@@ -56,12 +56,15 @@
         <div id="areaTools" hidden>
           <button id="selectArea" class="chip-button" type="button">영역 번역</button>
           <button id="precisionButton" type="button" class="chip-button">정밀 인식</button>
+          <button id="writingButton" class="chip-button" type="button" aria-label="영어 손글씨 인식">필기</button>
+          <button id="readAgain" class="chip-button" type="button" hidden>다시 읽기</button>
           <button id="resetArea" class="chip-button" type="button" hidden>전체 사진</button>
         </div>
         <dialog id="cropDialog" aria-labelledby="cropTitle">
           <strong id="cropTitle">다시 읽을 부분을 드래그하세요</strong>
           <div id="cropBounds"><img id="cropImage" alt="선택 영역을 지정할 사진"><span id="cropBox"></span></div>
-          <div><button id="closeCrop" type="button" class="chip-button">취소</button>
+          <div class="crop-actions"><button id="turnCrop" class="chip-button" type="button" aria-label="왼쪽으로 90도 회전">↶ 90°</button>
+          <button id="closeCrop" type="button" class="chip-button">취소</button>
           <button id="applyCrop" type="button" class="primary-button">선택 영역 번역</button></div>
         </dialog>
         <div class="stage-bottom">
@@ -117,6 +120,10 @@
         <p>작은 글씨나 복잡한 배경을 한 번 더 읽어요. 설치한 뒤엔 기기에서만 실행해요.</p>
         <button id="packButton" class="secondary-button wide" type="button">정밀 인식 설치 · 56.3MB</button>
         <small id="packStatus" role="status"></small>
+        <strong class="writing-title">영어 손글씨 · 실험 기능</strong>
+        <p>사진의 ‘필기’를 누르면 더 큰 모델로 읽어요. 글씨가 붙거나 흐리면 오독할 수 있어요. 번역 전에 원문을 확인해 주세요.</p>
+        <button id="writingPack" class="secondary-button wide" type="button">영어 필기 설치</button>
+        <small id="writingStatus" role="status"></small>
       </section>
       <button id="freeChat" class="secondary-button wide" type="button">기기 내 AI와 자유 대화</button>
       <a id="labLink" class="lab-link" href="../vlm.html">사진 직접 번역 실험 · 로컬 VLM 748MB</a>

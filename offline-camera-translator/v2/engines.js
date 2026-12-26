@@ -454,7 +454,7 @@ export class LocalEngine {
     }
   }
 
-  async recognize(canvas, psm, signal, retry = true) {
+  async recognize(canvas, psm, signal, retry = true, limit = 25000) {
     // Tesseract encodes a canvas asynchronously, then posts to its worker.
     // A mode change halfway through used to terminate that worker before
     // toBlob completed. Keep encoding on our side of the cancellation check.
@@ -480,7 +480,7 @@ export class LocalEngine {
           },
           { text: true, blocks: true }
         ),
-        25000,
+        limit,
         '글자 인식',
         signal
       );

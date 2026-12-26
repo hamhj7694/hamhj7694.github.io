@@ -1,14 +1,16 @@
 // This worker receives a constant command, never image or text data.
-import { cacheName, files, total, verify } from './pack.js';
+import { cacheName, files, writingFiles, verify } from './pack.js';
 
 self.onmessage = async ({ data }) => {
-  if (data !== 'install') return;
+  if (data !== 'install' && data !== 'writing') return;
+  const selected = data === 'writing' ? writingFiles : files;
+  const total = selected.reduce((n, f) => n + f.size, 0);
   let done = 0,
     file;
   const progress = (n) => postMessage({ percent: Math.floor((100 * (done + n)) / total) });
   try {
     const cache = await caches.open(cacheName);
-    for (file of files) {
+    for (file of selected) {
       const hit = await cache.match(file.url);
       if (hit) {
         try {

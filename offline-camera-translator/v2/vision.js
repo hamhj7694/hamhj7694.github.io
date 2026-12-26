@@ -1,3 +1,4 @@
+import { inspectLayout, pagePlan, paperView } from './paper.js';
 import { shadowCandidate } from './lighting.js';
 import { pageView, enhance } from '../page.js';
 import { compatible, isValue, proofread, protectedParts } from '../correction.js';
@@ -76,8 +77,8 @@ function enlarged(canvas, rect, maxSide, maxPixels, contrast) {
 }
 
 export function normalize(data, canvas, rect = FULL) {
-  const blocks = (data.blocks || []).flatMap((block) =>
-    (block.paragraphs || []).flatMap((p) => p.lines || [])
+  const blocks = (data.blocks || []).flatMap((block, group) =>
+    (block.paragraphs || []).flatMap((p) => (p.lines || []).map((line) => ({ ...line, group })))
   );
   const lines = blocks.length
     ? blocks
@@ -86,7 +87,8 @@ export function normalize(data, canvas, rect = FULL) {
         confidence: data.confidence ?? 50
       }));
   return lines
-    .map(({ text, confidence = 0, bbox: b, words }) => ({
+    .map(({ text, confidence = 0, bbox: b, words, group }) => ({
+      group,
       scores: (words || []).map((word) => ({ text: word.text.trim(), confidence: Number(word.confidence) })),
       source: text.replace(/\s+/g, ' ').trim(),
       confidence: Number(confidence),
@@ -154,7 +156,10 @@ export function suspectReading(raw, lines, lang) {
 async function read(engine, canvas, rect, mode, ctx) {
   ctx.signal.throwIfAborted();
   const started = performance.now();
-  const data = await engine.recognize(canvas, mode, ctx.signal);
+  const data =
+    ctx.kind === 'photo'
+      ? await engine.recognize(canvas, mode, ctx.signal, false, 14000)
+      : await engine.recognize(canvas, mode, ctx.signal);
   ctx.signal.throwIfAborted();
   let lines = normalize(data, canvas, rect);
   if (suspectReading(data.text || '', lines, engine.lang)) {
@@ -356,7 +361,42 @@ function reconcile(current, candidate) {
   Object.assign(current, candidate, { original });
 }
 
+async function scanPrint(engine, input, ctx, plan) {
+  const page = paperView(input, plan.angle, plan.strip ? 1940 : 1800);
+  ctx.page?.(page);
+  ctx.print = plan;
+  ctx.signal.throwIfAborted();
+  ctx.report(
+    plan.strip
+      ? '선택한 글줄을 읽는 중…'
+      : plan.news
+        ? '지면의 단과 제목을 찾는 중…'
+        : '기울기를 맞추고 본문을 읽는 중…'
+  );
+  if (ctx.hasDetail && ((plan.angle === 90 && !plan.strip) || (plan.columns && !plan.slanted))) {
+    ctx.packFirst = true;
+    ctx.fastDetail = true;
+    return [];
+  }
+  const mode = plan.strip ? 6 : 3;
+  let found = await read(engine, page.image, FULL, mode, ctx);
+  if (plan.strip && !found.length) {
+    const retry = enhance(enlarged(page.image, FULL, 1550, 780000, false));
+    found = await read(engine, retry, FULL, 7, ctx);
+  }
+  const strong = found.filter((l) => l.confidence >= 75 && /[a-z]{3}/i.test(l.source));
+  ctx.printOK = strong.length >= Math.max(1, found.length * 0.62);
+  if (ctx.hasDetail && !ctx.printOK) ctx.fastDetail = true;
+  if (plan.news || found.length === 60) ctx.truncated = true;
+  return page.restore(found);
+}
+
 export async function scanPhoto(engine, input, ctx) {
+  if (engine.lang === 'eng' && ctx.kind === 'photo') {
+    const plan = pagePlan(inspectLayout(input), ctx.area);
+    if (plan) return scanPrint(engine, input, ctx, plan);
+  }
+
   const page = preparePage(input, ctx);
   const canvas = page.image;
   const lines = await photoLines(engine, canvas, ctx, page.block);

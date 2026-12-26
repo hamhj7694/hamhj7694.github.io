@@ -99,3 +99,77 @@ body:has(.result-sheet:not([hidden])) :is(#areaTools, #zoomButton) {
   left: 50%;
   transform: translateX(-50%);
 }
+#areaTools {
+  max-width: calc(100% - 125px);
+  flex-wrap: wrap;
+}
+#areaTools button {
+  padding-inline: 9px;
+}
+#skipPrecision {
+  top: auto;
+  bottom: calc(env(safe-area-inset-bottom) + 182px);
+}
+#writingButton,
+#readAgain {
+  color: #bcfff0;
+}
+#cropDialog .crop-actions {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+}
+#cropDialog .crop-actions button {
+  padding: 10px;
+  font-size: 13px;
+}
+#cropImage {
+  max-height: min(65dvh, calc(100dvh - 125px));
+}
+.writing-title {
+  display: block;
+  margin-top: 14px;
+}
+#writingStatus {
+  display: block;
+  margin-top: 6px;
+  color: #36504e;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.result-sheet.raw.check-first .original-details {
+  display: block !important;
+}
+.check-first #readingMeta {
+  color: #85450c;
+  background: #fff5df;
+  padding: 10px;
+  border-radius: 8px;
+}
+.check-first #pairsResult {
+  display: none;
+}
+.check-first #originalEditor {
+  height: 34dvh;
+}
+@media (orientation: landscape) {
+  #areaTools {
+    max-width: calc(100% - 260px);
+  }
+  #skipPrecision {
+    top: auto;
+    bottom: 16px;
+  }
+}
+.check-first #retranslateButton {
+  display: none;
+}
+.check-first .original-details summary {
+  display: none;
+}
+.check-first #readerBody {
+  padding-bottom: 14px;
+}
+.check-first #engineLabel {
+  display: none;
+}
