@@ -5,31 +5,87 @@ import { pageView } from '../page.js';
 import { installed } from './pack.js';
 import { fragmented } from './vision.js';
 
-export async function predict(canvas, lang, signal, dense = false, writing = false) {
+// The isolated frame owns one worker and has no network access. Never queue
+// bitmaps. Drop the whole realm on timeout, cancellation or switching modes.
+export function createReader(signal, options) {
+  signal.throwIfAborted();
   const iframe = document.createElement('iframe');
   iframe.hidden = true;
-  const bitmap = await createImageBitmap(canvas);
-  let receive;
-  try {
-    signal.throwIfAborted();
-    const task = new Promise((resolve, reject) => {
-      receive = ({ source, origin, data }) => {
-        if (origin !== location.origin || !source || source !== iframe.contentWindow) return;
-        if (data.error) reject(Error(data.error));
-        else if (Array.isArray(data.items)) resolve(data.items);
-      };
-      window.addEventListener('message', receive);
-      iframe.onload = () =>
-        iframe.contentWindow.postMessage({ bitmap, lang, dense, writing }, location.origin, [bitmap]);
-      iframe.onerror = () => reject(Error('정밀 인식 화면 오류'));
-      iframe.src = new URL('./reader.html', import.meta.url);
-      document.body.append(iframe);
-    });
-    return await bounded(task, 35000, '정밀 인식', signal);
-  } finally {
+  let serial = 0,
+    pending,
+    closed = false;
+  const ready = new Promise((resolve, reject) => {
+    iframe.onload = () => {
+      if (options.live && !closed) iframe.contentWindow.postMessage({ warm: true }, location.origin);
+      resolve();
+    };
+    iframe.onerror = () => reject(Error('정밀 인식 화면 오류'));
+    iframe.src = new URL('./reader.html', import.meta.url);
+  });
+  // A prefetched live reader might be closed before there is a first image.
+  ready.catch(() => {});
+  function receive({ source, origin, data }) {
+    if (
+      origin !== location.origin ||
+      !source ||
+      source !== iframe.contentWindow ||
+      !pending ||
+      data?.id !== serial
+    )
+      return;
+    if (data.error) pending.reject(Error(data.error));
+    else if (Array.isArray(data.items)) pending.resolve(data.items);
+  }
+  function close() {
+    if (closed) return;
+    closed = true;
+    signal.removeEventListener('abort', close);
     window.removeEventListener('message', receive);
+    pending?.reject(new DOMException('인식 중단', 'AbortError'));
     iframe.remove();
-    bitmap.close();
+  }
+  window.addEventListener('message', receive);
+  signal.addEventListener('abort', close, { once: true });
+  document.body.append(iframe);
+  let busy = false;
+  async function recognize(canvas) {
+    if (busy || closed) throw Error('정밀 인식을 다시 시작해 주세요');
+    busy = true;
+    const id = ++serial;
+    const task = (async () => {
+      await ready;
+      if (closed) throw new DOMException('인식 중단', 'AbortError');
+      const bitmap = await createImageBitmap(canvas);
+      try {
+        signal.throwIfAborted();
+        if (closed) throw new DOMException('인식 중단', 'AbortError');
+        return await new Promise((resolve, reject) => {
+          pending = { resolve, reject };
+          iframe.contentWindow.postMessage({ ...options, id, bitmap }, location.origin, [bitmap]);
+        });
+      } finally {
+        bitmap.close();
+      }
+    })();
+    try {
+      return await bounded(task, options.live ? 6500 : 35000, '정밀 인식', signal);
+    } catch (e) {
+      close();
+      throw e;
+    } finally {
+      pending = null;
+      busy = false;
+    }
+  }
+  return { recognize, close };
+}
+
+export async function predict(canvas, lang, signal, dense = false, writing = false) {
+  const reader = createReader(signal, { lang, dense, writing });
+  try {
+    return await reader.recognize(canvas);
+  } finally {
+    reader.close();
   }
 }
 

@@ -349,6 +349,8 @@ const signs = [
   ['DURING SNOW REMOVAL', '제설 작업 중'],
   ['DURING STREET CLEANING', '도로 청소 중'],
   ['WHEN FLASHING', '점멸 시'],
+  ['AUTHORIZED PERSONNEL ONLY', '관계자 외 출입 금지'],
+  ['THANK YOU FOR YOUR COOPERATION', '협조해 주셔서 감사합니다'],
   ['NO WAITING', '대기 금지'],
   ['NO PARKING OR WAITING', '주차 및 대기 금지'],
   ['BETWEEN SIGNS', '표지판 사이'],
@@ -372,8 +374,75 @@ export function signTranslation(direction, text) {
     const action = restricted[2].toUpperCase() === 'PARKING' ? '주차' : '정차';
     return restricted[1] + ' ' + action + (restricted[3] ? ' 및 대기' : '') + ' 금지';
   }
+  const weekday = /^(MON|TUE|WED|THU|FRI|SAT|SUN)(?:\s*[-–~]\s*(MON|TUE|WED|THU|FRI|SAT|SUN))?$/.exec(text);
+  if (weekday) {
+    const day = { MON: '월', TUE: '화', WED: '수', THU: '목', FRI: '금', SAT: '토', SUN: '일' };
+    return weekday[2] ? day[weekday[1]] + '~' + day[weekday[2]] + '요일' : day[weekday[1]] + '요일';
+  }
   const key = text === 'TOW AWAY ZONE' ? 'TOW-AWAY ZONE' : text;
   return signTable[direction].get(key);
+}
+
+// The offline English model often copies uppercase headlines or even drops
+// "NO". Normalize only model input, leaving OCR text, exports and cache keys
+// unchanged. Leave mixed-case strings, identifiers and short acronyms alone.
+const commonWords = new Set(
+  'A AN AND AT AS BE BY FOR FROM IN IF IS IT OF ON OR SO TO THE THIS THAT WITH YOU YOUR ARE HAS HAD HAVE DO DOES NO NOT NEVER ONLY ALL CAN MUST MAY WILL UP OUT USE KEEP HERE OPEN OFF INTO LEFT TURN AREA FOOD NEW BOOK FREE PARK READ TAKE DAY HELP NEXT STOP EXIT PAY ROOM DOOR ROAD'.split(
+    ' '
+  )
+);
+export function translationInput(text) {
+  if (text.length > 160 || !/^[A-Z ,.:!?;'’“”"()-]+$/.test(text)) return text;
+  const words = text.match(/[A-Z]+/g) || [];
+  if (words.length < 2 || !words.some((w) => w.length > 4)) return text;
+  const sentence = /^(?:PLEASE|DO|NO|THIS|YOU|WE|THESE|BE|KEEP|USE|READ|PARKING IS)\b/.test(text);
+  return text.replace(/[A-Z]+/g, (word, pos) => {
+    if (
+      (word.length <= 3 && !commonWords.has(word)) ||
+      /^(?:UNESCO|UNICEF|COVID|NATO|NASA|FEMA|AIDS|UNDP|HTML|HTTP|USB|JPEG|PDF|NASDAQ|OPEC|SWIFT|ASCII|HTTPS|WIFI|RADAR|LASER|SMART)$/.test(
+        word
+      )
+    )
+      return word;
+    const lower = word.toLowerCase();
+    if (pos && (sentence || /^(?:THE|OF|OR|AT|IN|ON|TO|FOR|AND|A|AN|BY|WITH)$/.test(word))) return lower;
+    return word[0] + lower.slice(1);
+  });
+}
+
+// Flag observable inconsistencies. Do not infer missing digits or silently
+// reverse a translation. These are review signals, not a semantic guarantee.
+export function translatedPair(line, target, lang) {
+  const source = line.source;
+  if (!target || isValue(source)) return { ...line, target };
+  let note;
+  const digits = (s) =>
+    s
+      .normalize('NFKC')
+      .match(/\d+(?:\.\d+)?/g)
+      ?.join('|') || '';
+  if ((digits(source) || digits(target)) && digits(source) !== digits(target))
+    note = '숫자가 원문과 달라요. 원문을 확인하세요';
+  else if (
+    lang === 'eng' &&
+    /\b(?:no(?!\.|\s*\d)|not|never|cannot|prohibited|forbidden)\b|n['’]t\b/i.test(source) &&
+    !/(금지|안\s|불가|없|않|말|못|마세요|마십|마시|금연|제한|아니|아닙|안돼|안되|안 되|아님)/.test(target)
+  )
+    note = '금지·부정 의미가 번역에 반영됐는지 확인하세요';
+  else if (
+    lang === 'eng' &&
+    source.length > 12 &&
+    /[A-Za-z]{3}/.test(source) &&
+    (!/[가-힣]/.test(target) || (target.match(/[A-Za-z]/g) || []).length > source.length * 0.55)
+  )
+    note = '영어가 많이 남아 있어요. 원문을 확인하세요';
+  if (!note) return { ...line, target };
+  return {
+    ...line,
+    target,
+    translationCheck: true,
+    review: [...new Set([line.review, note].filter(Boolean))].join(' · ')
+  };
 }
 
 export class LocalEngine {
@@ -557,7 +626,9 @@ export class LocalEngine {
     );
     for (let i = 0; i < jobs.length; i += 4) {
       const batch = jobs.slice(i, i + 4);
-      const inputs = batch.map((job) => job.text);
+      const inputs = batch.map((job) =>
+        this.direction === 'en-ko' && job.line === job.text ? translationInput(job.text) : job.text
+      );
       let result;
       for (;;) {
         signal.throwIfAborted();

@@ -1,9 +1,18 @@
 import { observe, shouldRead, latestQueue } from './flow.js';
+import {
+  strayFragments,
+  primeLive,
+  readLiveDetail,
+  releaseLiveReader,
+  samePixels,
+  cleanLive,
+  newLabels
+} from './live.js';
 import { setupPack } from './addon.js';
 import { printUnits, needsReview } from './print.js';
 import { installed } from './pack.js';
 import { refinePhoto } from './precision.js';
-import { LocalEngine, bounded, errorText } from './engines.js';
+import { LocalEngine, bounded, errorText, translatedPair } from './engines.js';
 import {
   canvasToBlob,
   imageToCanvas,
@@ -11,10 +20,8 @@ import {
   videoCrop,
   scanLive,
   scanPhoto,
-  movingLines,
   sceneText,
-  combineSigns,
-  novelLabels
+  combineSigns
 } from './vision.js';
 
 import { isValue } from '../correction.js';
@@ -23,8 +30,24 @@ import { installExports, wrapText } from '../exports.js';
 
 import { areaPicker, captureStill, requestCamera } from './camera.js';
 
-const VERSION = 'v2-r5';
+const VERSION = 'v2-r6';
 const documents = new Map();
+const liveDetail = document.getElementById('liveDetail');
+try {
+  liveDetail.checked = localStorage.getItem('oct-live-detail') !== 'off';
+} catch {}
+liveDetail.onchange = () => {
+  try {
+    localStorage.setItem('oct-live-detail', liveDetail.checked ? 'on' : 'off');
+  } catch {}
+  if (activeJob?.kind === 'camera') {
+    releaseLiveReader(activeJob);
+    activeJob.motion = null;
+    activeJob.readerFailed = false;
+    activeJob.slowReads = 0;
+    hidePreview();
+  }
+};
 let readingDoc = null,
   parallel = false,
   typeSize = 16;
@@ -221,6 +244,7 @@ function controls() {
   els.captureButton.disabled = preparing || (!previewMode && !stream);
   els.prepareButton.disabled = preparing;
   $('zoomButton').hidden = preparing || !stream || previewMode;
+  if (preparing || !stream || previewMode || mode !== 'live') $('tryDetail').hidden = true;
   const tools = $('areaTools');
   tools.hidden = !previewMode || !currentImageBlob || !els.placeholder.hidden;
   $('precisionButton').hidden = preparing;
@@ -405,6 +429,7 @@ function recordVideoSize() {
 }
 async function startCamera(cacheOnly = false) {
   const ctx = beginJob('camera');
+  if (mode === 'live' && liveDetail.checked && direction === 'en-ko') primeLive(ctx, log);
   ctx.cacheOnly = cacheOnly === true;
   clearPhoto();
   clearResults();
@@ -528,6 +553,7 @@ function renderOverlay(items, sourceWidth, sourceHeight) {
       button.type = 'button';
       button.className = `overlay-label${index === selectedIndex ? ' selected' : ''}`;
       button.textContent = item.target;
+      if (item.translationCheck) button.classList.add('translation-check');
       button.setAttribute('aria-label', `${item.source} 번역: ${item.target}`);
       if (item.bbox) {
         const point = fitPoint(
@@ -616,11 +642,14 @@ function showDocument(doc) {
   setCurrentFromItems(doc.pairs);
 }
 
+let previewTimeout;
 function hidePreview() {
+  clearTimeout(previewTimeout);
+  $('recentLabel').hidden = true;
   $('livePreview').hidden = true;
   $('liveSnippet').textContent = '';
 }
-function previewTranslation(doc, lines) {
+function previewTranslation(doc, lines, recent = false, fresh = []) {
   if (onlySource || !doc.pairs.length || mode !== 'live' || !stream || preparing || previewMode)
     return hidePreview();
   // Match what is in the viewfinder even when revisiting an older page.
@@ -630,13 +659,17 @@ function previewTranslation(doc, lines) {
     const source = p.original || p.source;
     const subject = key(source);
     if (isValue(source) || subject.length < 4) return lines.some((line) => line.source === source);
-    return subject && (visible.includes(subject) || (visible.length > 5 && subject.includes(visible)));
+    return subject && visible.includes(subject);
   });
   if (!matches.length) return hidePreview();
-  $('liveSnippet').textContent = matches
-    .slice(0, 3)
-    .map((p) => p.target)
+  const snippet = recent ? matches.filter((m) => fresh.includes(m.source)) : matches;
+  const preview = (snippet.length ? snippet : matches).slice(0, 3);
+  $('liveSnippet').textContent = preview
+    .map((p) => (p.translationCheck ? '원문 확인 · ' + p.source : p.target))
     .join(' ');
+  clearTimeout(previewTimeout);
+  $('recentLabel').hidden = !recent;
+  if (recent) previewTimeout = setTimeout(hidePreview, 3000);
   $('livePreview').hidden = false;
 }
 $('livePreview').onclick = openReader;
@@ -957,24 +990,7 @@ async function translatedItems(lines, ctx) {
   );
   ctx.signal.throwIfAborted();
   currentEngine = engine.translator.name;
-  return lines.map((line, i) => {
-    const target = targets[i];
-    if (
-      ctx.kind === 'photo' &&
-      engine.lang === 'eng' &&
-      line.source.length > 12 &&
-      /[A-Za-z]{3}/.test(line.source) &&
-      (!/[가-힣]/.test(target) || (target.match(/[A-Za-z]/g) || []).length > line.source.length * 0.55)
-    ) {
-      return {
-        ...line,
-        target,
-        translationCheck: true,
-        review: [line.review, '영어가 많이 남아 있어요. 원문을 확인하세요'].filter(Boolean).join(' · ')
-      };
-    }
-    return { ...line, target };
-  });
+  return lines.map((line, i) => translatedPair(line, targets[i], engine.lang));
 }
 
 function display(items, canvas) {
@@ -1016,13 +1032,23 @@ function scheduleLiveScan(delay = 160) {
         }
       } else if (els.video.readyState >= 2) {
         const state = observe(els.video, els.frame, ctx);
-        if (state.hide && !$('livePreview').hidden) hidePreview();
+        if (state.hide) state.settled = null;
+        if (state.movement >= 0.38) {
+          state.edges = [];
+          state.candidates = [];
+        }
+        if (state.movement > 0.15) misses = 0;
+        if (state.hide && !$('livePreview').hidden && $('recentLabel').hidden) hidePreview();
         if (state.moving) {
           if (!ctx.movingSince) ctx.movingSince = performance.now();
           if (performance.now() - ctx.movingSince > 600 && !currentPairs.length)
             setLiveStatus('천천히 비춰 주세요 · 멈추면 더 잘 읽어요');
         } else ctx.movingSince = 0;
-        if (busyJob !== ctx && shouldRead(state, ctx.confirm, performance.now()))
+        if (
+          busyJob !== ctx &&
+          shouldRead(state, ctx.confirm, performance.now()) &&
+          (!state.settled || !samePixels(state.settled, state.prev))
+        )
           void liveScan(ctx, state, state.revision);
       }
     } catch (e) {
@@ -1060,16 +1086,15 @@ function submit(doc, ctx) {
       if (ctx.signal.aborted || workingDocument() !== doc || job.revision !== doc.scan.revision) return;
       if (!els.resultCard.hidden) return;
       doc.raw = job.raw;
-      doc.pairs = job.units.map((u) => ({ ...u, target: known.get(u.source) || '' }));
+      doc.pairs = job.units.map((u) => translatedPair(u, known.get(u.source) || '', engine.lang));
       doc.revision = job.revision;
       doc.engine = onlySource ? '원문 모드 · 번역 대기' : engine.translator?.name;
       showDocument(doc);
       const view = ctx.view;
       if (!scanning(ctx) || !view || view.motion !== ctx.motion) return;
-      // Never put the translation of a previous scene over a new one.
+      // A moving camera only gets a short, explicitly labelled history preview.
       const visible = view.revision === ctx.motion.revision;
-      if (visible) previewTranslation(doc, view.lines);
-      else hidePreview();
+      previewTranslation(doc, view.lines, !visible, fresh);
       const count =
         doc.pairs.length +
         '문장' +
@@ -1142,18 +1167,44 @@ async function liveScan(ctx, motion, revision) {
     if (!doc.pairs.length && !misses) setLiveStatus('화면에서 글자를 읽는 중…', 'busy');
     const frame = visibleVideoCanvas(els.video, els.frame, 2240);
     const changed = () => ctx.motion !== motion || motion.revision !== revision;
-    let lines = await scanLive(engine, frame, misses, ctx, doc.tiny, changed);
+    // Calibration misses belong to the previous view. A low-confidence
+    // row repeated on identical pixels is not independent new evidence.
+    const fingerprint = motion.prev;
+    const useDetail = liveDetail.checked && engine.lang === 'eng' && misses % 3 !== 2;
+    let lines = useDetail ? await readLiveDetail(frame, ctx, log) : null;
+    const detail = lines !== null;
+    if (!scanning(ctx) || ctx.motion !== motion) return;
+    if (!detail) lines = await scanLive(engine, frame, misses, ctx, false, changed);
     if (!scanning(ctx)) return;
-    stats.route = ctx.light?.normalize ? '그림자 보정' : '기본';
+    stats.route = detail ? '실시간 정밀' : ctx.light?.normalize ? '그림자 보정' : '기본';
     stats.elapsed = Math.round(performance.now() - started) + ' ms (OCR)';
     if (ctx.motion !== motion) return;
     const moved = changed();
-    lines = combineSigns(sceneText(lines));
+    const fragments = !detail && engine.lang === 'eng' && strayFragments(lines);
+    if (fragments) {
+      $('tryDetail').hidden = ctx.hasLivePack !== false || !liveDetail.checked;
+      setLiveStatus('글자가 조각나 보여요 · 더 가까이 비추거나 촬영하세요');
+      hidePreview();
+      ctx.confirm = false;
+      misses = 0;
+      doc.scan.pending = [];
+      return;
+    }
+    $('tryDetail').hidden = !(
+      direction === 'en-ko' &&
+      ctx.hasLivePack === false &&
+      liveDetail.checked &&
+      !doc.pairs.length &&
+      (misses >= 1 || (lines.length > 4 && lines.every((l) => l.confidence < 74)))
+    );
+    lines = cleanLive(lines, motion, started, moved, detail);
     if (moved) {
-      lines = movingLines(lines);
       if (lines.length) motion.accumulated = true;
       if (!lines.length) {
-        if (!doc.pairs.length) setLiveStatus('글자가 흔들려요 · 잠시 멈춰 주세요');
+        if (!doc.pairs.length)
+          setLiveStatus(
+            motion.clipped ? '문장이 잘려요 · 조금 더 멀리 비춰 주세요' : '글자가 흔들려요 · 잠시 멈춰 주세요'
+          );
         return;
       }
     }
@@ -1175,7 +1226,8 @@ async function liveScan(ctx, motion, revision) {
       hidePreview();
       doc.scan.pending = [];
       misses++;
-      if (doc.pairs.length) {
+      if (motion.clipped) setLiveStatus('문장이 잘려요 · 조금 더 멀리 비춰 주세요');
+      else if (doc.pairs.length) {
         if (misses >= 2) setLiveStatus('누적 내용 유지 중 · 이어서 비춰 주세요');
       } else {
         if ((await checkOtherLanguage(frame, ctx)) || !scanning(ctx)) return;
@@ -1189,16 +1241,21 @@ async function liveScan(ctx, motion, revision) {
       return;
     }
     misses = 0;
-    doc.tiny = lines.some(({ bbox: b, lineHeight }) => b && (lineHeight || b.y1 - b.y0) * frame.height < 14);
-    const incoming = motion.accumulated ? novelLabels(lines, doc.scan.sections) : lines;
+    $('tryDetail').hidden = true;
+    const incoming = motion.accumulated ? newLabels(lines, doc.scan.sections) : lines;
     const result = incoming.length ? doc.scan.ingest(incoming) : 'seen';
-    const hint = ctx.truncated
-      ? '긴 문서 · 아래쪽을 이어서 비춰 주세요'
-      : lines.filter((l) => l.confidence < 65).length > lines.length / 3
-        ? '흐린 글씨 · 가까이 비추거나 촬영해 주세요'
-        : '';
+    const hint = ctx.readerFailed
+      ? '정밀 인식 중단 · 기본 인식 사용 · 진단 확인'
+      : motion.clipped
+        ? '문장이 잘려요 · 조금 더 멀리 비춰 주세요'
+        : ctx.truncated
+          ? '긴 문서 · 아래쪽을 이어서 비춰 주세요'
+          : lines.filter((l) => l.confidence < 65).length > lines.length / 3
+            ? '흐린 글씨 · 가까이 비추거나 촬영해 주세요'
+            : '';
     ctx.view = { lines, hint, motion, revision };
-    ctx.confirm = result === 'pending';
+    ctx.confirm = result === 'pending' || motion.needsSecond;
+    motion.settled = !moved && !ctx.confirm ? fingerprint : null;
     if (doc.scan.revision === doc.revision) {
       if (moved) return;
       previewTranslation(doc, lines);
@@ -1415,7 +1472,7 @@ async function processImage(
       setLiveStatus('일부만 읽었어요 · 정밀 인식 버튼으로 설치할 수 있어요');
     else if (ctx.sceneNoise) setLiveStatus('일부만 읽었어요 · 영역 번역 또는 정밀 인식을 이용하세요');
     else if (items.some((i) => i.translationCheck))
-      setLiveStatus('번역에 영어가 남아 있어요 · 원문을 확인하세요');
+      setLiveStatus('번역 확인 필요 · 밑줄 친 항목을 눌러 보세요');
     else if (directional) setLiveStatus('사진 번역 완료 · 방향은 원본 화살표를 확인하세요');
     else if (ctx.noDetail) setLiveStatus('정밀 인식에서 찾지 못해 기본 결과를 표시해요');
     else if (lines.some((l) => l.review?.includes('두 판독')))
@@ -1670,6 +1727,7 @@ $('askDocument').onclick = () => openAssistant(true);
 $('freeChat').onclick = () => openAssistant(false);
 async function openAssistant(withDocument) {
   if (aiDialog.open) return;
+  releaseLiveReader(activeJob);
   assistantSession?.abort();
   const controller = new AbortController();
   assistantSession = controller;
@@ -1712,7 +1770,13 @@ async function openAssistant(withDocument) {
   }
 }
 $('closeResultButton').onclick = closeReader;
+$('tryDetail').onclick = () => {
+  $('tryDetail').hidden = true;
+  els.toolsButton.click();
+  $('packButton').focus();
+};
 els.toolsButton.onclick = () => {
+  releaseLiveReader(activeJob);
   els.toolsCard.hidden = false;
   els.historyCard.hidden = true;
 };
@@ -1753,8 +1817,10 @@ window.addEventListener('pageshow', (e) => {
   if (e.persisted) startCamera();
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) clearTimeout(liveTimer);
-  else scheduleLiveScan(200);
+  if (document.hidden) {
+    clearTimeout(liveTimer);
+    releaseLiveReader(activeJob);
+  } else scheduleLiveScan(200);
 });
 window.addEventListener('resize', () => {
   if (liveItems.length && imageSize) renderOverlay(liveItems, imageSize.width, imageSize.height);

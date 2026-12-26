@@ -173,3 +173,41 @@ body:has(.result-sheet:not([hidden])) :is(#areaTools, #zoomButton) {
 .check-first #engineLabel {
   display: none;
 }
+
+#recentLabel {
+  flex: none;
+  max-width: 4.2em;
+  font-size: 12px;
+  color: #89f7db;
+  word-break: keep-all;
+}
+#liveDetailLabel {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 42px;
+  font-size: 14px;
+  color: #143f39;
+  font-weight: 600;
+}
+#liveDetail {
+  width: 18px;
+  height: 18px;
+  accent-color: #08786b;
+}
+
+#tryDetail {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 106px);
+  left: 66px;
+  z-index: 5;
+  min-height: 44px;
+  color: #adf8e5;
+}
+body:has(.result-sheet:not([hidden])) #tryDetail {
+  visibility: hidden;
+}
+.overlay-label.translation-check {
+  text-decoration: underline dotted #cd6b1a 2px;
+  text-underline-offset: 3px;
+}

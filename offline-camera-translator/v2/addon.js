@@ -13,12 +13,13 @@ export function setupPack($, log, onReady) {
     if (active) return;
     for (const pack of packs) {
       const missing = pack.list.filter((f) => !saved.has(f.url)).reduce((s, f) => s + f.size, 0);
+      if (pack === packs[0]) $('liveDetailLabel').hidden = !!missing;
       pack.button.textContent =
         pack.name + (missing ? ' 설치 · ' + (missing / 1000000).toFixed(1) + 'MB' : ' 삭제');
       pack.status.textContent = missing
         ? ''
         : pack === packs[0]
-          ? '영어·한국어 설치됨 · 어려운 사진에 자동 적용'
+          ? '영어·한국어 설치됨 · 느리면 아래 설정을 꺼 주세요'
           : '설치됨 · 필기 선택 시에만 사용';
     }
   }

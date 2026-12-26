@@ -1,4 +1,4 @@
-const CACHE = 'oct-camera-v2-r5';
+const CACHE = 'oct-camera-v2-r6';
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -13,6 +13,7 @@ const APP_SHELL = [
   "./manifest.webmanifest",
   "./lighting.js",
   "./flow.js",
+  "./live.js",
   "./precision.js",
   "./pack.js",
   "./install.js",

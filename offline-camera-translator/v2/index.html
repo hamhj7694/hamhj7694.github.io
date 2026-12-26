@@ -53,6 +53,7 @@
         <button id="overlayToggle" class="chip-button" type="button" aria-pressed="true" hidden>원본 보기</button>
 
         <button id="zoomButton" class="chip-button" type="button" hidden aria-label="화면 중앙 확대">1×</button>
+        <button id="tryDetail" class="chip-button" type="button" hidden>정밀 인식 추가</button>
         <div id="areaTools" hidden>
           <button id="selectArea" class="chip-button" type="button">영역 번역</button>
           <button id="precisionButton" type="button" class="chip-button">정밀 인식</button>
@@ -69,7 +70,7 @@
         </dialog>
         <div class="stage-bottom">
           <button id="livePreview" hidden type="button" aria-label="실시간 번역 미리보기 열기">
-            <span id="liveSnippet"></span><b aria-hidden="true">›</b>
+            <small id="recentLabel" hidden>방금 읽은 번역</small><span id="liveSnippet"></span><b aria-hidden="true">›</b>
           </button>
           <div class="mode-picker" role="group" aria-label="번역 방식">
             <button id="liveMode" type="button" aria-pressed="true">실시간 누적</button>
@@ -116,10 +117,11 @@
       <textarea spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off" id="textInput" rows="4" placeholder="번역할 영어 또는 한국어 문장을 입력하세요"></textarea>
       <button id="textTranslateButton" class="primary-button wide" type="button">텍스트 번역</button>
       <section class="pack-settings">
-        <strong>사진 정밀 인식</strong>
-        <p>작은 글씨나 복잡한 배경을 한 번 더 읽어요. 설치한 뒤엔 기기에서만 실행해요.</p>
+        <strong>카메라·사진 정밀 인식</strong>
+        <p>사진과 영어 실시간 인식에 사용해요. 설치 후에는 기기에서만 실행해요.</p>
         <button id="packButton" class="secondary-button wide" type="button">정밀 인식 설치 · 56.3MB</button>
         <small id="packStatus" role="status"></small>
+        <label id="liveDetailLabel" hidden><input id="liveDetail" type="checkbox" checked> 실시간 영어에도 정밀 인식 사용</label>
         <strong class="writing-title">영어 손글씨 · 실험 기능</strong>
         <p>사진의 ‘필기’를 누르면 더 큰 모델로 읽어요. 글씨가 붙거나 흐리면 오독할 수 있어요. 번역 전에 원문을 확인해 주세요.</p>
         <button id="writingPack" class="secondary-button wide" type="button">영어 필기 설치</button>

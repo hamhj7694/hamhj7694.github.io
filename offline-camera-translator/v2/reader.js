@@ -1,8 +1,8 @@
-// One photo per frame. All executable bytes and weights are checked again
+// One isolated worker per photo or live camera job. Bytes are checked again
 // at point of use. The document and its blob worker can fetch blob URLs only.
 import { files, writingModel, cacheName, verify } from './pack.js';
 
-async function read(bitmap, korean, dense, writing) {
+async function open(korean, dense, writing) {
   const det = 'PP-OCRv6_tiny_det',
     rec = korean ? 'korean_PP-OCRv5_mobile_rec' : writing ? 'PP-OCRv6_small_rec' : 'PP-OCRv6_tiny_rec';
   const cache = await caches.open(cacheName),
@@ -58,23 +58,63 @@ async function read(bitmap, korean, dense, writing) {
     await request('init', {
       options: { pipelineConfig, ortOptions: { backend: 'wasm', numThreads: 1, wasmPaths } }
     });
-    const [result] = await request('predict', { sources: [{ kind: 'imageBitmap', imageBitmap: bitmap }] }, [
-      bitmap
-    ]);
-    return result.items;
-  } finally {
+    return {
+      async recognize(bitmap) {
+        const [result] = await request(
+          'predict',
+          { sources: [{ kind: 'imageBitmap', imageBitmap: bitmap }] },
+          [bitmap]
+        );
+        return result.items;
+      },
+      close
+    };
+  } catch (e) {
+    close();
+    throw e;
+  }
+  function close() {
     worker?.terminate();
     urls.forEach((url) => URL.revokeObjectURL(url));
   }
 }
+let session,
+  opening,
+  busy = false;
+function warm() {
+  return (opening ??= open(false, false, false).then((reader) => (session = reader)));
+}
+window.addEventListener('pagehide', () => session?.close());
 window.onmessage = async ({ source, origin, data }) => {
-  if (source !== parent || origin !== location.origin || !(data?.bitmap instanceof ImageBitmap)) return;
+  if (source !== parent || origin !== location.origin) return;
+  if (data?.warm === true) {
+    // Propagate any initialization failure to the next real request.
+    warm().catch(() => {});
+    return;
+  }
+  if (!(data?.bitmap instanceof ImageBitmap)) return;
+  const { bitmap, id } = data;
+  if (busy) {
+    bitmap.close();
+    return parent.postMessage({ id, error: '이전 인식이 진행 중이에요' }, origin);
+  }
+  busy = true;
+  const live = data.live === true;
   try {
-    parent.postMessage(
-      { items: await read(data.bitmap, data.lang === 'kor', data.dense === true, data.writing === true) },
-      origin
-    );
+    // A live frame always uses the small English detector/recognizer pair.
+    session = live
+      ? await warm()
+      : await open(data.lang === 'kor', data.dense === true, data.writing === true);
+    const items = await session.recognize(bitmap);
+    parent.postMessage({ id, items }, origin);
   } catch (e) {
-    parent.postMessage({ error: e.message }, origin);
+    parent.postMessage({ id, error: e.message }, origin);
+  } finally {
+    bitmap.close();
+    busy = false;
+    if (!live) {
+      session?.close();
+      session = null;
+    }
   }
 };
