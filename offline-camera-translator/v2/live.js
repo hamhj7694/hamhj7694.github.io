@@ -9,6 +9,7 @@ import { combineSigns, movingLines, sceneText } from './vision.js';
 export function releaseLiveReader(ctx) {
   if (!ctx) return;
   ctx.warm = null;
+  ctx.sampledLiveReader = false;
   ctx.reader?.close();
   ctx.reader = null;
   ctx.hasLivePack = undefined;
@@ -36,14 +37,20 @@ export function primeLive(ctx, log) {
 // frames before abandoning the detector. Recover full size after sustained
 // headroom, without oscillating on the occasional easy frame.
 export function adjustLiveSize(ctx, ms) {
-  if (!ctx.compact && ms > 2100) {
+  // Initialization and the first prediction share a deadline. That sample
+  // includes setup and cannot reliably predict the cost of later frames.
+  if (!ctx.sampledLiveReader) {
+    ctx.sampledLiveReader = true;
+    return;
+  }
+  if (!ctx.compact && ms > 3000) {
     ctx.compact = true;
     ctx.quickReads = ctx.slowReads = 0;
     return 'reduce';
   }
   if (!ctx.compact) return;
   ctx.slowReads = ms > 3200 ? (ctx.slowReads || 0) + 1 : 0;
-  ctx.quickReads = ms < 780 ? (ctx.quickReads || 0) + 1 : 0;
+  ctx.quickReads = ms < 1150 ? (ctx.quickReads || 0) + 1 : 0;
   if (ctx.slowReads >= 2) return 'fallback';
   if (ctx.quickReads >= 3) {
     ctx.compact = false;

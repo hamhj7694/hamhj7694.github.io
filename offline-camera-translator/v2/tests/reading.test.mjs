@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { ScanDocument } from '../../document.js';
-import { adjustLiveSize, cleanLive, collapseClips } from '../live.js';
+import { adjustLiveSize, cleanLive, collapseClips, releaseLiveReader } from '../live.js';
 import { clearScene, finishScene } from '../precision.js';
 import { preferScene, checkSceneRows } from '../vision.js';
 
@@ -46,13 +46,22 @@ test('a hidden section start is carried to its first remaining sentence', () => 
   items.push({ source: 'Next paragraph.' });
   assert.equal(collapseClips(items)[1].section, true);
 });
-test('camera backs off before retiring a slow worker and recovers only with sustained headroom', () => {
+test('one slow startup does not downgrade every subsequent camera frame', () => {
   const ctx = {};
+  assert.equal(adjustLiveSize(ctx, 7200), undefined);
+  assert.equal(adjustLiveSize(ctx, 2850), undefined);
+  assert.ok(!ctx.compact);
+  releaseLiveReader(ctx);
+  assert.equal(adjustLiveSize(ctx, 5100), undefined);
+  assert.equal(adjustLiveSize(ctx, 3100), 'reduce');
+});
+test('camera backs off before retiring a slow worker and recovers only with sustained headroom', () => {
+  const ctx = { sampledLiveReader: true };
   assert.equal(adjustLiveSize(ctx, 4100), 'reduce');
   assert.equal(ctx.compact, true);
   assert.equal(adjustLiveSize(ctx, 3500), undefined);
   assert.equal(adjustLiveSize(ctx, 3100), undefined);
-  for (const ms of [450, 480, 1100, 710, 660]) assert.equal(adjustLiveSize(ctx, ms), undefined);
+  for (const ms of [450, 480, 1200, 910, 960]) assert.equal(adjustLiveSize(ctx, ms), undefined);
   assert.equal(adjustLiveSize(ctx, 750), 'restore');
   assert.equal(ctx.compact, false);
   assert.equal(adjustLiveSize(ctx, 3400), 'reduce');
@@ -121,6 +130,7 @@ test('cache activation drops numeric and dotted predecessors only, preserving pa
     'oct-camera-v2-r6',
     'oct-camera-v2-r6.1',
     'oct-camera-v2-r7',
+    'oct-camera-v2-r7.1',
     'oct-photo-paddle-042-r1',
     'other-app'
   ];
@@ -134,9 +144,8 @@ test('cache activation drops numeric and dotted predecessors only, preserving pa
     URL
   });
   await new Promise((resolve) => events.activate({ waitUntil: resolve }));
-  assert.deepEqual(removed, names.slice(0, 2));
+  assert.deepEqual(removed, names.slice(0, 3));
 });
-
 
 test('a narrow margin and a matching lower line preserve title order without accepting cut text', () => {
   const intro = {
