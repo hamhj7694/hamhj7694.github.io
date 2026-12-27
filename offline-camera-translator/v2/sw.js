@@ -1,4 +1,4 @@
-const CACHE = 'oct-camera-v2-r6.1';
+const CACHE = 'oct-camera-v2-r7';
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -77,7 +77,7 @@ self.addEventListener('install', event => {
 });
 
 async function retire(name) {
-  if (name !== CACHE && /^oct-camera-v2-r\d+$/.test(name)) await caches.delete(name);
+  if (name !== CACHE && /^oct-camera-v2-r\d+(?:\.\d+)*$/.test(name)) await caches.delete(name);
 }
 
 self.addEventListener('activate', event => {

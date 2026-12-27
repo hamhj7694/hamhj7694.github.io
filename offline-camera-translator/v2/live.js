@@ -32,22 +32,45 @@ export function primeLive(ctx, log) {
   ctx.warm = warm;
 }
 
+// Warm-up includes the first ONNX compilation. Reduce work on subsequent
+// frames before abandoning the detector. Recover full size after sustained
+// headroom, without oscillating on the occasional easy frame.
+export function adjustLiveSize(ctx, ms) {
+  if (!ctx.compact && ms > 2100) {
+    ctx.compact = true;
+    ctx.quickReads = ctx.slowReads = 0;
+    return 'reduce';
+  }
+  if (!ctx.compact) return;
+  ctx.slowReads = ms > 3200 ? (ctx.slowReads || 0) + 1 : 0;
+  ctx.quickReads = ms < 780 ? (ctx.quickReads || 0) + 1 : 0;
+  if (ctx.slowReads >= 2) return 'fallback';
+  if (ctx.quickReads >= 3) {
+    ctx.compact = false;
+    ctx.quickReads = 0;
+    return 'restore';
+  }
+}
+
 export async function readLiveDetail(frame, ctx, log) {
   if (ctx.readerFailed) return null;
   primeLive(ctx, log);
   await ctx.warm;
   ctx.signal.throwIfAborted();
   if (!ctx.reader) return null;
+  const limit = ctx.compact ? 704 : 960;
   const scale = Math.min(
     1,
-    960 / Math.max(frame.width, frame.height),
-    Math.sqrt(540000 / (frame.width * frame.height))
+    limit / Math.max(frame.width, frame.height),
+    Math.sqrt((ctx.compact ? 290000 : 540000) / (frame.width * frame.height))
   );
-  const input = document.createElement('canvas');
-  input.width = Math.max(1, Math.round(frame.width * scale));
-  input.height = Math.max(1, Math.round(frame.height * scale));
-  const brush = input.getContext('2d');
-  brush.drawImage(frame, 0, 0, input.width, input.height);
+  let input = frame;
+  if (scale < 1) {
+    input = document.createElement('canvas');
+    input.width = Math.max(1, Math.round(frame.width * scale));
+    input.height = Math.max(1, Math.round(frame.height * scale));
+    input.getContext('2d').drawImage(frame, 0, 0, input.width, input.height);
+  }
   const started = performance.now();
   const reader = ctx.reader;
   try {
@@ -61,8 +84,10 @@ export async function readLiveDetail(frame, ctx, log) {
     ctx.suspect = false;
     ctx.page({ image: input });
     ctx.record({ text: items.map((i) => i.text).join('\n') }, lines, input, ms);
-    ctx.slowReads = ms > 3200 ? (ctx.slowReads || 0) + 1 : 0;
-    if (ctx.slowReads >= 2) {
+    const adjustment = adjustLiveSize(ctx, ms);
+    if (adjustment === 'reduce') log('정밀 인식 지연 · 다음 화면부터 704px');
+    if (adjustment === 'restore') log('정밀 인식 속도 회복 · 다음 화면부터 960px');
+    if (adjustment === 'fallback') {
       releaseLiveReader(ctx);
       ctx.readerFailed = true;
       log('실시간 정밀 인식 지연 · 기본 인식으로 전환');
@@ -122,6 +147,44 @@ function joinEdges(left, right) {
   }
 }
 
+// A small but real left margin can be narrower than the ordinary edge
+// guard. Accept an introductory line only with a nearby lower-case wrap in
+// the same frame. A touching edge or a second column is not evidence.
+function hasWrap(line, lines) {
+  const b = bounds(line);
+  if (
+    b.x0 < 0.006 ||
+    b.x0 > 0.013 ||
+    b.x1 >= 0.987 ||
+    b.y0 < 0.01 ||
+    line.confidence < 96 ||
+    !/^[A-Z][a-z].{19,} (?:of|for|between|and|to|with|the|in)$/.test(line.source) ||
+    protectedParts(line.source)
+  )
+    return false;
+  const h = b.y1 - b.y0;
+  return lines.some((lower) => {
+    const box = bounds(lower);
+    if (
+      !box ||
+      lower.confidence < 95 ||
+      !/^[a-z]{3,} .{12,}/.test(lower.source) ||
+      protectedParts(lower.source)
+    )
+      return false;
+    return (
+      box.x0 > 0.013 &&
+      box.x0 - b.x0 < 0.15 &&
+      box.x1 < 0.987 &&
+      box.y0 - b.y1 > -0.25 * h &&
+      box.y0 - b.y1 < h &&
+      box.y1 - box.y0 > h * 0.65 &&
+      box.y1 - box.y0 < h * 1.45 &&
+      Math.abs(box.x0 + box.x1 - b.x0 - b.x1) < 0.18
+    );
+  });
+}
+
 export function cleanLive(lines, state, now, moved, detail) {
   const clipped = [],
     output = [];
@@ -140,6 +203,10 @@ export function cleanLive(lines, state, now, moved, detail) {
       if (/^[a-z]{1,3}$/.test(s) && line.confidence < 98) continue;
     }
     if (b && (b.x0 <= 0.013 || b.x1 >= 0.987) && /[A-Za-z]/.test(s)) {
+      if (detail && hasWrap(line, lines)) {
+        output.push({ ...line, review: '왼쪽 가장자리의 원문을 확인하세요' });
+        continue;
+      }
       if (!moved && line.confidence >= 87 && /^[A-Z]{3,}( [A-Z]{3,})+$/.test(s)) {
         output.push({ ...line, review: '가장자리에서 글자가 잘렸는지 확인하세요' });
         continue;
@@ -299,4 +366,87 @@ export function strayFragments(lines) {
     words.filter((l) => l.source.length < 3).length >= 2 &&
     (words.some((l) => l.confidence < 90) || lines.some((l) => isValue(l.source)))
   );
+}
+
+// Compare assembled units, since a title can cross two OCR rows. A shorter
+// sentence is not a duplicate just because its topic or vocabulary is similar.
+// Require literal anchors AND an unfinished word at a cut, never numbers,
+// restrictions, separate names, or user corrections. Keep the alternate text.
+function titleWords(unit) {
+  const s = unit.source;
+  if (
+    unit.correction ||
+    s.length < 36 ||
+    s.length > 360 ||
+    protectedParts(s) ||
+    !/^[a-zA-Z ,.-]+$/.test(s) ||
+    /\b(?:except|unless|can|may|will|should|restricted|free|paid|excluding|including|closed|open|less|more|out|in|off|on|left|right)\b/i.test(
+      s
+    )
+  )
+    return;
+  const words = s.split(/\s+/);
+  if (words.length >= 7) return words;
+}
+
+// The last word must itself have been clipped. Permit a single extra glyph
+// within a long prefix only when there is a second, unambiguous cut.
+function unfinished(short, long, allowNoise) {
+  if (!short || !long || short.length < 4 || short.length >= long.length || !/^[a-z]+$/.test(short))
+    return false;
+  if (long.startsWith(short)) return true;
+  if (!allowNoise || short.length < 7 || short.slice(0, 2) !== long.slice(0, 2)) return false;
+  for (let i = 2; i < short.length; i++)
+    if (long.startsWith(short.slice(0, i) + short.slice(i + 1))) return true;
+  return false;
+}
+
+function clippedVersion(short, long) {
+  const cut = short.findIndex((word, i) => word !== long[i]);
+  if (cut < 4 || !unfinished(short[cut], long[cut], false)) return false;
+  if (cut === short.length - 1) return short.length === long.length;
+  const missing = long.length - short.length;
+  if (missing < 0 || missing > 2 || short.length - cut < 4) return false;
+  if (long.slice(cut + 1, cut + 1 + missing).some((w) => !/^[a-z]+$/.test(w))) return false;
+  for (let i = cut + 1; i < short.length - 1; i++) if (short[i] !== long[i + missing]) return false;
+  return unfinished(short.at(-1), long.at(-1), true);
+}
+
+export function collapseClips(units, edits) {
+  const candidates = new Map(),
+    hidden = new Set(),
+    alternate = new Map();
+  let section = 0;
+  for (const [i, u] of units.entries()) {
+    if (u.section) section++;
+    const words = titleWords(u);
+    if (!words || edits?.has(u.id)) continue;
+    const key = words.slice(0, 4).join(' ');
+    if (!candidates.has(key)) candidates.set(key, []);
+    candidates.get(key).push({ i, words, section });
+  }
+  for (const group of candidates.values()) {
+    if (group.length < 2 || group.length > 16) continue;
+    for (const part of group) {
+      const matches = group.filter(
+        (full) => full.section !== part.section && clippedVersion(part.words, full.words)
+      );
+      if (matches.length !== 1) continue;
+      const target = matches[0].i;
+      if (hidden.has(target) || alternate.has(part.i)) continue;
+      hidden.add(part.i);
+      alternate.set(target, units[part.i].source);
+    }
+  }
+  if (!hidden.size) return units;
+  const kept = [];
+  let start = false;
+  units.forEach((unit, i) => {
+    start ||= Boolean(unit.section);
+    if (hidden.has(i)) return;
+    const clip = alternate.get(i);
+    kept.push({ ...unit, section: start && kept.length > 0, ...(clip ? { clip } : {}) });
+    start = false;
+  });
+  return kept;
 }

@@ -6,12 +6,13 @@ import {
   releaseLiveReader,
   samePixels,
   cleanLive,
-  newLabels
+  newLabels,
+  collapseClips
 } from './live.js';
 import { setupPack } from './addon.js';
 import { printUnits, needsReview } from './print.js';
 import { installed } from './pack.js';
-import { refinePhoto } from './precision.js';
+import { finishScene, refinePhoto } from './precision.js';
 import { LocalEngine, bounded, errorText, translatedPair } from './engines.js';
 import {
   canvasToBlob,
@@ -30,7 +31,7 @@ import { installExports, wrapText } from '../exports.js';
 
 import { areaPicker, captureStill, requestCamera } from './camera.js';
 
-const VERSION = 'v2-r6.1';
+const VERSION = 'v2-r7';
 const documents = new Map();
 const liveDetail = document.getElementById('liveDetail');
 try {
@@ -44,7 +45,8 @@ liveDetail.onchange = () => {
     releaseLiveReader(activeJob);
     activeJob.motion = null;
     activeJob.readerFailed = false;
-    activeJob.slowReads = 0;
+    activeJob.compact = false;
+    activeJob.quickReads = activeJob.slowReads = 0;
     hidePreview();
   }
 };
@@ -339,7 +341,8 @@ function clearResults() {
   currentEngine = '';
   setCurrentFromItems([]);
   els.resultCard.hidden = true;
-  stats.elapsed =
+  stats.input =
+    stats.elapsed =
     stats.route =
     stats.page =
     stats.raw =
@@ -739,7 +742,7 @@ function renderResult() {
   $('readingMeta').textContent = raw
     ? '기기에서 읽은 원문이에요. 번역 모델을 준비하면 바로 번역할 수 있어요.'
     : info + (sections > 1 ? ' · 점선은 별도 구간이에요.' : ' · 문장을 누르면 원문이 보여요.');
-  const conflict = currentPairs.some((p) => p.review?.includes('두 판독'));
+  const conflict = currentPairs.some((p) => p.review?.includes('두 판독의 숫자·조건'));
   if (conflict) $('readingMeta').textContent = info + ' · 두 판독의 숫자·조건이 달라요. 원본을 확인하세요.';
   if (review)
     $('resultTitle').textContent = currentEngine.startsWith('영어 필기') ? '영어 필기 확인' : '원문 확인';
@@ -804,6 +807,12 @@ function renderResult() {
         part.prepend(before, tag);
       }
       const note = pair.review?.replace(/^두 판독의 숫자·조건이 달라요\. 사진과 대조해 주세요(?: · )?/, '');
+      if (type === 'source' && pair.clip) {
+        const clip = document.createElement('small');
+        clip.className = 'before';
+        clip.textContent = '함께 읽힌 조각  ' + pair.clip;
+        part.append(clip);
+      }
       if (type === 'source' && note) {
         const hint = document.createElement('small');
         hint.className = 'check-note';
@@ -1059,7 +1068,7 @@ function scheduleLiveScan(delay = 160) {
 }
 
 function submit(doc, ctx) {
-  const raw = doc.scan.units(),
+  const raw = doc.scan.lang === 'eng' ? collapseClips(doc.scan.units(), doc.edits) : doc.scan.units(),
     units = correctedUnits(doc, raw);
   stats.recognized = units
     .map((u) => u.source)
@@ -1095,10 +1104,8 @@ function submit(doc, ctx) {
       // A moving camera only gets a short, explicitly labelled history preview.
       const visible = view.revision === ctx.motion.revision;
       previewTranslation(doc, view.lines, !visible, fresh);
-      const count =
-        doc.pairs.length +
-        '문장' +
-        (doc.scan.sections.length > 1 ? ' · ' + doc.scan.sections.length + '구간' : '');
+      const sections = 1 + doc.pairs.filter((p) => p.section).length;
+      const count = doc.pairs.length + '문장' + (sections > 1 ? ' · ' + sections + '구간' : '');
       setLiveStatus(
         failure
           ? '번역 실패 · 원문 유지 · 진단에서 오류 확인'
@@ -1165,16 +1172,26 @@ async function liveScan(ctx, motion, revision) {
     recordVideoSize();
     const doc = openDocument();
     if (!doc.pairs.length && !misses) setLiveStatus('화면에서 글자를 읽는 중…', 'busy');
-    const frame = visibleVideoCanvas(els.video, els.frame, 2240);
+    // Avoid allocating a 2240px live frame only to rescale it in the
+    // detector. The capture button still uses the full camera resolution.
+    const useDetail = liveDetail.checked && engine.lang === 'eng' && misses % 3 !== 2;
+    const detailReady = useDetail && ctx.reader && !ctx.readerFailed;
+    const frame = visibleVideoCanvas(els.video, els.frame, detailReady ? (ctx.compact ? 704 : 960) : 2240);
     const changed = () => ctx.motion !== motion || motion.revision !== revision;
     // Calibration misses belong to the previous view. A low-confidence
     // row repeated on identical pixels is not independent new evidence.
     const fingerprint = motion.prev;
-    const useDetail = liveDetail.checked && engine.lang === 'eng' && misses % 3 !== 2;
     let lines = useDetail ? await readLiveDetail(frame, ctx, log) : null;
     const detail = lines !== null;
     if (!scanning(ctx) || ctx.motion !== motion) return;
-    if (!detail) lines = await scanLive(engine, frame, misses, ctx, false, changed);
+    if (!detail) {
+      // A failed worker cannot be used as evidence about a later scene.
+      if (detailReady && changed()) {
+        motion.waiting = true;
+        return;
+      }
+      lines = await scanLive(engine, frame, misses, ctx, false, changed);
+    }
     if (!scanning(ctx)) return;
     stats.route = detail ? '실시간 정밀' : ctx.light?.normalize ? '그림자 보정' : '기본';
     stats.elapsed = Math.round(performance.now() - started) + ' ms (OCR)';
@@ -1279,6 +1296,26 @@ const choose = areaPicker(
   (blob) => processImage(blob, false, fullPhoto),
   (e) => setLiveStatus('영역 선택 실패 · ' + errorText(e), 'error')
 );
+// Stop and resume the current image, without discarding the capture. Keep
+// elapsed time out of the live region so it isn't announced every second.
+function showStopReading(ctx) {
+  const button = $('stopReading');
+  const seconds = button.querySelector('span');
+  const start = performance.now();
+  seconds.textContent = '0초';
+  button.hidden = false;
+  const timer = setInterval(() => {
+    seconds.textContent = Math.floor((performance.now() - start) / 1000) + '초';
+  }, 1000);
+  const stop = () => {
+    clearInterval(timer);
+    button.hidden = true;
+    ctx.signal.removeEventListener('abort', stop);
+  };
+  ctx.signal.addEventListener('abort', stop, { once: true });
+  ctx.hideStop = stop;
+}
+$('stopReading').onclick = interruptPhoto;
 function interruptPhoto() {
   if (!preparing) return;
   const job = beginJob('photo');
@@ -1345,9 +1382,11 @@ async function processImage(
     // after this image's OCR/translation has finished.
     els.placeholder.hidden = true;
     controls();
+    showStopReading(ctx);
     stage = '사진 인식 실패';
     const canvas = await bounded(imageToCanvas(blob), 15000, '사진 열기', ctx.signal);
     const started = performance.now();
+    ctx.fullDetail = Boolean(precise);
     ctx.hasDetail = await installed().catch(() => false);
     let lines = [];
     if (!ctx.writing) {
@@ -1369,6 +1408,7 @@ async function processImage(
       ctx.detailFailed = true;
       log(ctx.detail);
     }
+    if (ctx.sceneFirst) lines = await finishScene(engine, canvas, lines, ctx, log);
     if (ctx.packFirst && !lines.length) {
       ctx.signal.throwIfAborted();
       ctx.report('기본 인식으로 지면을 다시 확인하고 있어요');
@@ -1382,9 +1422,15 @@ async function processImage(
     if (ctx.sceneNoise && !ctx.writing && lines.length && lines.every((l) => /^\d$/.test(l.source)))
       lines = [];
     stats.route =
-      (ctx.print ? '지면 분석' : ctx.light?.normalize ? '그림자 보정' : '기본') +
-      (ctx.detail ? ' · ' + ctx.detail : '');
-    if (ctx.detailRaw) stats.raw = '기본\n' + (stats.raw || '없음') + '\n\n정밀\n' + ctx.detailRaw;
+      (ctx.print
+        ? '지면 분석'
+        : ctx.sceneFirst
+          ? '배경 사진'
+          : ctx.light?.normalize
+            ? '그림자 보정'
+            : '기본') + (ctx.detail ? ' · ' + ctx.detail : '');
+    if (ctx.detailRaw && !ctx.sceneFirst && !ctx.packFirst)
+      stats.raw = '기본\n' + (stats.raw || '없음') + '\n\n정밀\n' + ctx.detailRaw;
     stats.elapsed = Math.round(performance.now() - started) + ' ms (OCR)';
     ctx.signal.throwIfAborted();
     if (!ctx.writing && !ctx.print && ctx.suspect && !lines.some((l) => l.confidence >= 60)) {
@@ -1475,7 +1521,9 @@ async function processImage(
       setLiveStatus('번역 확인 필요 · 밑줄 친 항목을 눌러 보세요');
     else if (directional) setLiveStatus('사진 번역 완료 · 방향은 원본 화살표를 확인하세요');
     else if (ctx.noDetail) setLiveStatus('정밀 인식에서 찾지 못해 기본 결과를 표시해요');
-    else if (lines.some((l) => l.review?.includes('두 판독')))
+    else if (ctx.sceneFirst && lines.some((l) => l.review))
+      setLiveStatus('사진 번역 완료 · 밑줄 친 항목을 원본과 대조하세요');
+    else if (lines.some((l) => l.review?.includes('두 판독의 숫자·조건')))
       setLiveStatus('사진 번역 완료 · 숫자·조건을 원본과 대조하세요');
     else
       setProgress(
@@ -1497,6 +1545,8 @@ async function processImage(
       return;
     }
     fail(ctx, stage, e, () => processImage(blob, false, original, precise));
+  } finally {
+    if (activeJob === ctx) ctx.hideStop?.();
   }
 }
 

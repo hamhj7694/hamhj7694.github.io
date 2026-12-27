@@ -211,3 +211,25 @@ body:has(.result-sheet:not([hidden])) #tryDetail {
   text-decoration: underline dotted #cd6b1a 2px;
   text-underline-offset: 3px;
 }
+
+/* Only visible during photo analysis, in the vacant overlay-toggle slot. */
+#stopReading {
+  position: absolute;
+  z-index: 5;
+  top: calc(env(safe-area-inset-top) + 106px);
+  right: 12px;
+  min-height: 40px;
+  font-size: 13px;
+  padding-inline: 12px;
+}
+#stopReading span {
+  margin-left: 3px;
+  color: #ffdd8e;
+  font-variant-numeric: tabular-nums;
+}
+@media (orientation: landscape) {
+  #stopReading { right: 138px; }
+}
+@media (max-height: 510px) and (orientation: landscape) {
+  #stopReading { top: 93px; }
+}

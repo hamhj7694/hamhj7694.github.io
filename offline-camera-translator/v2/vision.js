@@ -391,10 +391,69 @@ async function scanPrint(engine, input, ctx, plan) {
   return page.restore(found);
 }
 
+// Re-check at most two questionable labels against the original pixels.
+// Do not replace any text with a guess from a second, possibly tilted crop.
+export async function checkSceneRows(engine, input, lines, ctx, log) {
+  const weak = lines.filter((l) => l.confidence < 90);
+  for (const line of lines) {
+    if (/\d/.test(line.source) && !isValue(line.source)) line.review ||= '숫자와 시간은 원본과 대조해 주세요';
+    if (line.confidence < 90) line.review ||= '흐린 부분은 원본과 대조해 주세요';
+  }
+  if (!weak.length) return 0;
+  ctx.report('흐린 글자만 확대해 대조하는 중…');
+  let checked = 0;
+  for (const line of weak.slice(0, 2)) {
+    const { x0, x1, y0, y1 } = line.bbox;
+    const x = Math.max(0, x0 - 0.01),
+      y = Math.max(0, y0 - 0.01);
+    const rect = { x, y, w: Math.min(1, x1 + 0.01) - x, h: Math.min(1, y1 + 0.01) - y };
+    const crop = enlarged(input, rect, 1120, 225000, true);
+    try {
+      const data = await engine.recognize(crop, 7, ctx.signal, false, 3500);
+      ctx.signal.throwIfAborted();
+      const alternative = data.text?.trim().replace(/\s+/g, ' ');
+      if (alternative) {
+        checked++;
+        if (alternative !== line.source) {
+          line.review = '두 판독이 달라요 · 원본과 대조해 주세요';
+          if (data.confidence >= 80 && isValue(alternative) === isValue(line.source))
+            line.review += ' (추가 판독 ' + alternative.slice(0, 64) + ')';
+        } else if (!/\d/.test(line.source) && data.confidence >= 85) {
+          line.review = '';
+        }
+      }
+    } catch (err) {
+      ctx.signal.throwIfAborted();
+      log('부분 확인 실패 · ' + err.message);
+      break;
+    }
+  }
+  return checked;
+}
+
+// Most of the pixels of an outdoor photo may be foliage, pavement or sky.
+// A dense page, a tight selection and an explicit full-size pass retain the
+// original document pipeline. This shortcut uses installed weights only.
+export function preferScene(layout, ctx) {
+  return Boolean(
+    ctx.hasDetail &&
+      !ctx.area &&
+      !ctx.fullDetail &&
+      layout.light < 0.45 &&
+      layout.total > 4000 &&
+      Math.max(layout.w, layout.h) >= 720
+  );
+}
+
 export async function scanPhoto(engine, input, ctx) {
   if (engine.lang === 'eng' && ctx.kind === 'photo') {
-    const plan = pagePlan(inspectLayout(input), ctx.area);
+    const layout = inspectLayout(input);
+    const plan = pagePlan(layout, ctx.area);
     if (plan) return scanPrint(engine, input, ctx, plan);
+    if (preferScene(layout, ctx)) {
+      ctx.sceneFirst = ctx.fastDetail = true;
+      return [];
+    }
   }
 
   const page = preparePage(input, ctx);

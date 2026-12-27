@@ -3,7 +3,7 @@ import { bounded } from './engines.js';
 import { protectedParts, isValue } from '../correction.js';
 import { pageView } from '../page.js';
 import { installed } from './pack.js';
-import { fragmented } from './vision.js';
+import { fragmented, scanPhoto, checkSceneRows } from './vision.js';
 
 // The isolated frame owns one worker and has no network access. Never queue
 // bitmaps. Drop the whole realm on timeout, cancellation or switching modes.
@@ -68,7 +68,9 @@ export function createReader(signal, options) {
       }
     })();
     try {
-      return await bounded(task, options.live ? 6500 : 35000, '정밀 인식', signal);
+      // The first live bitmap may still be waiting on the worker's init.
+      const limit = options.live ? (id === 1 ? 10500 : 6500) : 35000;
+      return await bounded(task, limit, '정밀 인식', signal);
     } catch (e) {
       close();
       throw e;
@@ -174,6 +176,56 @@ export function fillPageGaps(first, next) {
   return rows.sort((a, b) => a.bbox.y0 - b.bbox.y0);
 }
 
+// A small set of large, legible labels can be checked by cropping just
+// the weak lines. Dense / fragmented pages still need the full second read.
+export function clearScene(lines) {
+  if (lines.length < 2 || lines.length > 12) return false;
+  if (lines.some((l) => !(l.confidence >= 76) || !l.bbox || l.bbox.y1 - l.bbox.y0 < 0.014)) return false;
+  const strong = lines.filter((l) => l.confidence >= 90);
+  return (
+    strong.length >= Math.max(lines.length - 2, lines.length * 0.65) &&
+    strong.filter((l) => /[a-z]{3}/i.test(l.source)).length >= 2
+  );
+}
+
+export async function finishScene(engine, canvas, lines, ctx, log) {
+  ctx.signal.throwIfAborted();
+  if (clearScene(lines)) {
+    const count = await checkSceneRows(engine, canvas, lines, ctx, log);
+    ctx.detail = '정밀 우선 · ' + lines.length + '줄' + (count ? ' · 부분 확인 ' + count + '줄' : '');
+    return lines;
+  }
+  ctx.report('읽기 어려운 부분을 기본 인식으로 대조 중…');
+  const backup = { ...ctx, hasDetail: false, sceneFirst: false, fastDetail: false, truncated: false };
+  let first;
+  try {
+    first = await scanPhoto(engine, canvas, backup);
+  } catch (err) {
+    ctx.signal.throwIfAborted();
+    if (!lines.length) throw err;
+    ctx.detail = '추가 확인 실패 · ' + err.message;
+    log(ctx.detail);
+    for (const line of lines) line.review ||= '추가 확인 실패 · 원본과 대조해 주세요';
+    return lines;
+  }
+  ctx.signal.throwIfAborted();
+  ctx.light = backup.light;
+  ctx.suspect = backup.suspect;
+  const choice = chooseLines(first, lines, false);
+  ctx.usingPack = choice === lines;
+  if (!ctx.usingPack) ctx.truncated = backup.truncated;
+  if (!ctx.detailFailed) {
+    ctx.detail =
+      '정밀 ' +
+      lines.length +
+      '줄 · 기본 ' +
+      first.length +
+      '줄 · ' +
+      (ctx.usingPack ? '정밀 사용' : '기본 사용');
+  }
+  return choice;
+}
+
 export async function refinePhoto(input, first, lang, ctx, force) {
   const light = ctx.light;
   if (ctx.printOK && !force) return first;
@@ -186,7 +238,7 @@ export async function refinePhoto(input, first, lang, ctx, force) {
   if (!force && !difficult) return first;
   if (!ctx.writing && !(ctx.hasDetail ?? (await installed()))) return first;
   ctx.signal.throwIfAborted();
-  ctx.report('사진의 글자 위치를 다시 찾는 중…');
+  ctx.report(ctx.sceneFirst ? '사진 속 글자를 정밀 인식 중…' : '사진의 글자 위치를 다시 찾는 중…');
   // The detector sees whole words more readily at an intermediate size.
   // Scale before deskew. Coordinates already use fractions of the image.
   // Keep the explicit precision action available at native resolution.
@@ -208,6 +260,7 @@ export async function refinePhoto(input, first, lang, ctx, force) {
   const page = ctx.print
     ? paperView(input, ctx.print.angle, ctx.print.strip ? 1152 : ctx.print.news ? 1100 : 1440)
     : pageView(image);
+  const started = performance.now();
   let items;
   const attempt = new AbortController();
   const abort = () => attempt.abort(ctx.signal.reason);
@@ -234,6 +287,15 @@ export async function refinePhoto(input, first, lang, ctx, force) {
   const next = asLines(items, page.image);
   if (next.length > 60) ctx.truncated = true;
   const detected = page.restore(next.slice(0, 60));
+  if (ctx.sceneFirst || ctx.packFirst) {
+    ctx.page?.(page);
+    ctx.record?.(
+      { text: items.map((i) => i.text).join('\n') },
+      detected,
+      page.image,
+      Math.round(performance.now() - started)
+    );
+  }
   const candidate = dense && !force ? fillPageGaps(first, detected) : detected;
   const chosen = chooseLines(first, candidate, force || Boolean(ctx.print && candidate.length));
   ctx.usingPack = chosen === candidate;
